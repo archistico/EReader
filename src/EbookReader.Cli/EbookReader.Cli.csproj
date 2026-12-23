@@ -3,6 +3,7 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <AssemblyName>ereader</AssemblyName>
+    <ApplicationIcon>../../assets/icon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

@@ -149,6 +149,40 @@ public sealed class ReadingStateTests
         Assert.Throws<InvalidDataException>(() => store.Load());
     }
 
+    [Theory]
+    [InlineData("{ not-json")]
+    [InlineData("""{ "schemaVersion": 99, "lastBook": {} }""")]
+    public void SavePreservesUnreadableExistingState(string unreadable)
+    {
+        using TemporaryDirectory temporary = new();
+        string statePath = Path.Combine(temporary.Path, "state.json");
+        File.WriteAllText(statePath, unreadable);
+        JsonReadingStateStore store = new(statePath);
+        ReadingStateSnapshot state = CreateState(Path.Combine(temporary.Path, "book.epub"));
+
+        string? preservedPath = store.Save(state);
+
+        Assert.NotNull(preservedPath);
+        Assert.Equal(unreadable, File.ReadAllText(preservedPath));
+        AssertStateEqual(state, store.Load()!);
+        Assert.Null(store.Save(state));
+        Assert.Equal(2, Directory.GetFiles(temporary.Path).Length);
+    }
+
+    [Fact]
+    public void SavePreservesOversizedExistingState()
+    {
+        using TemporaryDirectory temporary = new();
+        string statePath = Path.Combine(temporary.Path, "state.json");
+        File.WriteAllBytes(statePath, new byte[JsonReadingStateStore.MaximumStateBytes + 1]);
+
+        string? preservedPath = new JsonReadingStateStore(statePath).Save(
+            CreateState(Path.Combine(temporary.Path, "book.epub")));
+
+        Assert.NotNull(preservedPath);
+        Assert.Equal(JsonReadingStateStore.MaximumStateBytes + 1, new FileInfo(preservedPath).Length);
+    }
+
     [Fact]
     public void RestoreRequiresSamePathBookIdAndValidLocation()
     {

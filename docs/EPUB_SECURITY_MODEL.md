@@ -27,11 +27,11 @@ La baseline corrente possiede già controlli importanti:
 - namespace OCF case-sensitive con normalizzazione controllata;
 - rifiuto di traversal e separator percent-encoded nei path OCF;
 - rifiuto delle duplicate entry nei contratti container già coperti;
-- XML bounded con DTD proibiti e resolver esterni disabilitati ai boundary XML;
+- XML bounded con DTD proibiti (salvo i DOCTYPE vincolati di NCX e `nav.xhtml`, mai recuperati) e resolver esterni disabilitati ai boundary XML;
 - Content Document bounded;
 - limiti su nodi DOM, profondità e numero blocchi;
 - ispezione bounded di `META-INF/encryption.xml`;
-- cifratura reale fermata prima dell'elaborazione Content;
+- risorse cifrate mai elaborate come contenuto;
 - nessuna decrittazione o circumvention DRM;
 - nessun motore JavaScript;
 - nessun retrieval di rete automatico;
@@ -59,6 +59,8 @@ Questi limiti sono guardrail di sicurezza, non obiettivi di performance. I docum
 
 ### Entry ZIP e path
 
+Nel percorso operativo "rifiuto" significa che la singola entry è esclusa dall'indice e non può essere aperta da nessun riferimento; il resto del libro resta leggibile (`ER-EPUB-SECURITY-ENTRY-001`, [ADR-0058](adr/0058-only-unreadable-publications-are-rejected.md)). `EpubContainer.Open` resta strict e rifiuta l'intero archivio.
+
 M3.9 aggiunge:
 
 - rifiuto delle entry Unix di tipo speciale dichiarate nelle external attributes ZIP, inclusi i symbolic link;
@@ -72,7 +74,7 @@ Restano validi traversal rejection, separatori encoded rejection, duplicate entr
 
 ### Corruzione scoperta dopo il bootstrap
 
-Una ZIP può essere abbastanza integra da leggere central directory e `container.xml`, ma fallire quando viene aperta una entry successiva. M3.9 estende `EpubPublicationValidator` affinché un `EpubContainerException` emerso durante Protection, Package, Navigation o Content venga restituito come:
+Una ZIP può essere abbastanza integra da leggere central directory e `container.xml`, ma fallire quando viene aperta una entry successiva. Il danno resta confinato alla entry. Solo se impedisce di leggere qualunque capitolo il risultato è:
 
 ```text
 EpubValidationStatus.Invalid
@@ -90,9 +92,9 @@ Le risorse remote del manifest possono usare solo `http:` o `https:`. La presenz
 
 ### XHTML/encoding
 
-I Content Document continuano a essere letti in memoria bounded prima di AngleSharp. M3.9 rende strict la decodifica UTF-8/UTF-16 e converte sequenze invalide in `EpubContentException.InvalidXhtml`; control character XML sotto U+0020 diversi da TAB/LF/CR sono rifiutati prima del parsing HTML.
+I Content Document continuano a essere letti in memoria bounded prima di AngleSharp. M3.9 rende strict la decodifica UTF-8/UTF-16 e converte sequenze invalide in `EpubContentException.InvalidXhtml`; control character XML sotto U+0020 diversi da TAB/LF/CR sono rifiutati prima del parsing HTML. Nel percorso operativo il testo viene invece decodificato per approssimazione e i control character sono rimossi; dati binari non vengono mai mostrati come testo.
 
-I boundary XML veri e propri continuano a usare `XmlReader` con resolver `null`, DTD proibiti salvo il caso NCX canonico già vincolato e senza external resolution.
+I boundary XML veri e propri continuano a usare `XmlReader` con resolver `null`, DTD proibiti salvo due casi vincolati, senza internal subset e senza external resolution: DOCTYPE NCX canonico e DOCTYPE `html` in `nav.xhtml`.
 
 ## Sicurezza dei link — M3.11 Hotfix 1 VALIDATED
 
@@ -169,7 +171,7 @@ Vedi [`EPUB_RECOVERY_POLICY.md`](EPUB_RECOVERY_POLICY.md).
 
 ## M3.10 non indebolisce il security boundary
 
-La recovery M3.10 è subordinata ai guardrail M3.9. Una `EpubContainerException` che indica corruzione, budget, ZIP feature non supportata, entry speciale o path non sicuro resta un failure documento. Solo l'assenza semplice della risorsa navigation può essere degradata a TOC vuoto.
+La recovery è subordinata ai guardrail M3.9: una entry con corruzione, budget superato, tipo speciale o path non sicuro non viene mai letta aggirando il controllo. Viene esclusa e il libro continua con ciò che resta.
 
 Il percorso OPF recovery-aware non autorizza accessi a risorse mancanti: differisce esclusivamente il controllo `container.Contains(...)` per permettere al validator di classificare la risorsa. Non estrae file, non attraversa directory e non effettua network retrieval.
 

@@ -6,9 +6,10 @@ public sealed class ReliabilityCorpusCliTests
     [InlineData("valid-minimal.epub", 0, "")]
     [InlineData("missing-navigation.epub", 0, "[READABLE_DEGRADED]")]
     [InlineData("unsafe-external-link.epub", 0, "[READABLE_WITH_WARNINGS]")]
-    [InlineData("malformed-opf.epub", 3, "[DOCUMENT_UNREADABLE]")]
+    [InlineData("malformed-opf.epub", 0, "[READABLE_DEGRADED]")]
     [InlineData("unsupported-encryption.epub", 4, "[DOCUMENT_UNREADABLE]")]
-    [InlineData("compression-ratio-bomb.epub", 3, "[DOCUMENT_UNREADABLE]")]
+    [InlineData("compression-ratio-bomb.epub", 0, "[READABLE_WITH_WARNINGS]")]
+    [InlineData("missing-primary-chapter.epub", 3, "[DOCUMENT_UNREADABLE]")]
     public void PlainCliClassifiesCorpusFixtureWithoutInternalFailure(
         string fileName,
         int expectedExitCode,

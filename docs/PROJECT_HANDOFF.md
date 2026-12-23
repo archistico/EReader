@@ -32,6 +32,10 @@ Dopo la preparazione della candidate M3.13 è stata applicata una revisione **do
 
 La successiva validazione `M3.13 HOTFIX 1 VALIDATION PASSED` ha promosso cumulativamente M3.12 e M3.13; M3.13 Hotfix 1 è ora la baseline autoritativa.
 
+## Correzioni successive all'audit (dicembre 2026)
+
+A differenza delle Hotfix 2–4, queste modifiche toccano parser, recovery, layout e persistenza. Elenco e stato in `audit_claude.md`. La regola attuale è in ADR-0058: si rifiuta soltanto un libro da cui non si può leggere nulla.
+
 ## Corpus
 
 `test-books/reliability/` contiene 20 EPUB. `README.md` nella stessa cartella dichiara outcome e diagnostic code attesi. Il corpus copre validità, degraded reading, warning, corruption, unsupported encryption e input ZIP ostili/pathologici.
@@ -59,10 +63,10 @@ La successiva validazione `M3.13 HOTFIX 1 VALIDATION PASSED` ha promosso cumulat
 ## Gate
 
 ```text
-506 Fact
-10 Theory
-57 InlineData
-563 casi eseguibili attesi
+530 Fact
+29 Theory
+132 InlineData
+662 casi eseguibili attesi
 16 step
 20 EPUB nel corpus reliability
 ```

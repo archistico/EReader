@@ -7,7 +7,7 @@
 
 ## Principio
 
-EReader recupera soltanto quando la continuazione è deterministica e non altera in modo ambiguo il significato del libro.
+Solo i casi estremi rifiutano un libro ([ADR-0058](adr/0058-only-unreadable-publications-are-rejected.md)). In ogni altro caso EReader mostra tutto il contenuto recuperabile e dichiara che cosa ha ignorato, sostituito o stimato. La recovery resta deterministica: lo stesso file produce sempre lo stesso libro.
 
 > **Un EPUB può essere illeggibile. EReader no.**
 
@@ -23,26 +23,31 @@ INTERNAL_ERROR
 
 La facade EPUB continua a esporre `Valid`, `Invalid`, `Unsupported`. Un `Valid` può contenere diagnostiche; il bridge M3.8 lo proietta in `SuccessWithDiagnostics` e usa `RecoverableError`/`Warning` per spiegare il degraded reading.
 
-## Matrice M3.10–M3.11
+## Matrice
 
-| Condizione | Esito M3.10 | Recovery |
+| Condizione | Esito | Recovery |
 |---|---|---|
 | Metadata EPUB opzionali assenti | `CONTINUE` | nessuna diagnostica: l'assenza è valida |
 | Cover/CSS/altra risorsa locale non essenziale dichiarata ma assente | `CONTINUE_WITH_WARNING` | risorsa ignorata, nessuna ricerca esterna |
 | TOC/Nav EPUB3 assente | `CONTINUE_DEGRADED` | `TableOfContents.Empty` + diagnostica |
-| TOC/Nav EPUB3 non utilizzabile | `CONTINUE_DEGRADED` | `TableOfContents.Empty` + diagnostica |
-| NCX EPUB2 assente/non utilizzabile | `CONTINUE_DEGRADED` | `TableOfContents.Empty` + diagnostica |
+| TOC/Nav EPUB3 o NCX difettoso | `CONTINUE_WITH_WARNING` | restano le voci utilizzabili; se il nav non ne ha, si prova l'NCX |
+| Nessun indice utilizzabile | `CONTINUE_DEGRADED` | `TableOfContents.Empty` + diagnostica |
 | Target TOC non risolvibile nel `Book` leggibile | `CONTINUE_DEGRADED` | M3.11 Hotfix 1: foglia rotta omessa; parent con figli validi mantenuto come grouping non navigabile; resto del TOC preservato |
 | Immagine locale dichiarata e referenziata ma assente | `CONTINUE_DEGRADED` | `ImageBlock`/alt text preservati, preview non disponibile |
 | Risorsa remota `http/https` | `CONTINUE` | descrittore possibile, nessun fetch automatico |
 | Spine item `linear="no"` con `EpubContentException` attesa | `CONTINUE_DEGRADED` | sezione supplementare saltata, diagnostica |
-| Spine item primary mancante/non leggibile/non supportato | `REJECT_DOCUMENT` | nessuna |
-| Nessun contenuto primary leggibile | `REJECT_DOCUMENT` | nessuna |
-| `container.xml` inutilizzabile | `REJECT_DOCUMENT` | nessuna |
-| Package Document OPF assente/non determinabile | `REJECT_DOCUMENT` | nessuna |
-| ZIP/OCF con failure di sicurezza/corruzione | `REJECT_DOCUMENT` | nessuna |
-| Cifratura/DRM reale non supportata | `REJECT_DOCUMENT` / `Unsupported` | nessuna circumvention |
-| Violazione traversal/path/symlink/budget M3.9 | `REJECT_DOCUMENT` | mai aggirare il guardrail |
+| Capitolo primary mancante, illeggibile, cifrato o non supportato | `CONTINUE_DEGRADED` | sezione con l'avviso `[Capitolo non disponibile]` |
+| Capitolo con codifica errata, caratteri vietati, file danneggiato o oltre i limiti di struttura | `CONTINUE_DEGRADED` | testo decodificato per approssimazione, o testo semplice senza struttura |
+| Media type del capitolo errato, immagine usata come pagina | `CONTINUE` | mostrati comunque |
+| `mimetype` errato, `container.xml` inutilizzabile o con percorso errato | `CONTINUE_WITH_WARNING` | si usa l'OPF presente nell'archivio |
+| OPF con metadata mancanti, item o itemref non validi | `CONTINUE_WITH_WARNING` | si usano le dichiarazioni valide |
+| OPF assente, illeggibile o senza capitoli utilizzabili | `CONTINUE_DEGRADED` | capitoli presenti nell'archivio in ordine di nome file, dichiarato come stimato |
+| Entry ZIP non sicura, duplicata o oltre i budget M3.9 | `CONTINUE_WITH_WARNING` | entry esclusa dall'indice e mai aperta |
+| `encryption.xml` malformato | `CONTINUE_WITH_WARNING` | valgono solo le dichiarazioni leggibili |
+| Risorse cifrate accanto a capitoli in chiaro | `CONTINUE_DEGRADED` | mai decrittate; avviso o testo sostitutivo |
+| File che non è uno ZIP leggibile, o con oltre 100.000 entry | `REJECT_DOCUMENT` | nessuna |
+| Nessun documento XHTML/HTML nell'archivio | `REJECT_DOCUMENT` | nessuna |
+| Nessun capitolo primary leggibile | `REJECT_DOCUMENT` (`Unsupported` se ci sono risorse cifrate) | nessuna circumvention |
 | Eccezione inattesa EReader | non convertita da M3.10 | containment previsto in M3.12 |
 
 ## Navigation degradabile, non sintetica
@@ -51,7 +56,7 @@ M3.10 considera la navigation un aid separato dal reading order. Se navigation X
 
 La recovery non genera automaticamente un indice dallo spine. `TableOfContents.Empty` è preferito a un TOC inventato.
 
-Le failure `EpubContainerException` durante la navigation restano irreversibili quando indicano corruzione, feature ZIP non supportata o violazioni M3.9. Soltanto la semplice `EntryNotFound` della risorsa navigation viene trattata come navigation assente.
+Anche una entry di navigation danneggiata o esclusa per sicurezza equivale a navigation assente: non impedisce la lettura del contenuto.
 
 ## Spine primary e supplementare
 
@@ -60,7 +65,7 @@ La distinzione è quella OPF già presente nel modello:
 - `linear="yes"` o attributo `linear` assente → **primary**;
 - `linear="no"` → **supplementary**.
 
-M3.10 può saltare un item supplementare soltanto per una `EpubContentException` attesa. Non cattura `EpubContainerException` di corruzione e non cattura eccezioni runtime arbitrarie.
+Un item supplementare illeggibile viene saltato; un item primary illeggibile lascia un avviso al suo posto. Vengono gestite solo `EpubContentException` ed `EpubContainerException`, mai eccezioni runtime arbitrarie.
 
 Gli `SectionId` continuano a usare l'indice originale dello spine (`spine-000001-...`, `spine-000002-...`): saltare una sezione non rinumera le successive.
 
@@ -100,7 +105,7 @@ Se il target fallisce, origine e stack devono restare invariati.
 
 ## Apertura libro: commit tardivo
 
-Le diagnostiche di recovery navigation vengono mantenute provvisorie finché il contenuto non ha prodotto un `Book` leggibile. Se il primary content fallisce, non viene mostrato un messaggio contraddittorio del tipo "la lettura continua senza TOC": resta soltanto la diagnostica irreversibile.
+Le diagnostiche di recovery navigation vengono mantenute provvisorie finché il contenuto non ha prodotto un `Book` leggibile. Se nessun capitolo primary è leggibile, non viene mostrato un messaggio contraddittorio del tipo "la lettura continua senza TOC": resta soltanto la diagnostica irreversibile.
 
 La persistenza TUI continua ad avvenire soltanto dopo una sessione avviata su un `Book` valido. Un documento `Invalid`/`Unsupported` non entra nel percorso `ReadValidBook(...)` e non aggiorna lo stato di lettura.
 
@@ -137,3 +142,13 @@ La recovery non esegue guessing: non cerca anchor simili, file omonimi, backlink
 ## M3.12 — Internal failure non è una recovery EPUB
 
 Una `InternalFailure` non entra nella matrice di repair/degraded reading. Il composition root interrompe l'operazione, preserva come riferimento lo stato persistente già valido e segnala `ER-READER-INTERNAL-001`. Nessuna exception inattesa autorizza skip di capitoli, sintesi di TOC, ricerca fuori package o riclassificazione `Invalid`.
+
+
+## Difetti locali nel contenuto primary
+
+| Condizione | Esito | Recovery |
+|---|---|---|
+| `id` duplicato nello stesso Content Document | `CONTINUE_WITH_WARNING` | vale la prima occorrenza |
+| `img` di blocco fuori dal manifest, remota, `data:` o non immagine | `CONTINUE_DEGRADED` | testo `[Immagine non disponibile: alt — caption]`, nessun fetch |
+
+Vale solo per il percorso recovery-aware della facade; il parser pubblico strict mantiene i relativi errori.

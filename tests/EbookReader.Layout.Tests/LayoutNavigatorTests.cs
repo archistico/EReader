@@ -1,6 +1,7 @@
 using EbookReader.Domain.Books;
 using EbookReader.Domain.Content;
 using EbookReader.Domain.Reading;
+using EbookReader.Domain.Resources;
 
 namespace EbookReader.Layout.Tests;
 
@@ -69,6 +70,67 @@ public sealed class LayoutNavigatorTests
 
         Assert.Null(LayoutNavigator.PreviousPage(book, layout, start));
         Assert.Null(LayoutNavigator.NextPage(book, layout, last));
+    }
+
+    [Theory]
+    [InlineData(12, 2)]
+    [InlineData(12, 1)]
+    [InlineData(9, 3)]
+    [InlineData(4, 2)]
+    [InlineData(40, 5)]
+    public void RepeatedMovementTraversesWrappedImageDescriptions(int width, int height)
+    {
+        ReadingSection section = new(new SectionId("chapter"),
+        [
+            new ParagraphBlock(new BlockId("before"), [new TextRun("prima")]),
+            new ImageBlock(new BlockId("image"), new ResourceId("r"), "una descrizione molto lunga della mappa", "didascalia estesa"),
+            new ImageBlock(new BlockId("bare"), new ResourceId("r"), null, null),
+            new ParagraphBlock(new BlockId("after"), [new TextRun("dopo")]),
+        ]);
+        Book book = new(
+            new BookId("book"),
+            new BookMetadata("Book"),
+            [section],
+            resources: [new BookResource(new ResourceId("r"), ResourceKind.Image, "image/png")]);
+        BookLayout layout = DeterministicLayoutEngine.Layout(book, new LayoutViewport(width, height));
+        ReadingLocation first = new(section.Id, new BlockId("before"), 0);
+        BlockId last = new("after");
+
+        foreach ((Func<Book, BookLayout, ReadingLocation, ReadingLocation?> forward, Func<Book, BookLayout, ReadingLocation, ReadingLocation?> backward) in
+                 new (Func<Book, BookLayout, ReadingLocation, ReadingLocation?>, Func<Book, BookLayout, ReadingLocation, ReadingLocation?>)[]
+                 {
+                     (LayoutNavigator.NextLine, LayoutNavigator.PreviousLine),
+                     (LayoutNavigator.NextPage, LayoutNavigator.PreviousPage),
+                 })
+        {
+            ReadingLocation end = Exhaust(forward, book, layout, first);
+            Assert.Equal(layout.Pages.Count, LayoutLocationResolver.Locate(book, layout, end).PageNumber);
+            if (forward == LayoutNavigator.NextLine)
+            {
+                Assert.Equal(last, end.BlockId);
+            }
+
+            Assert.Equal(1, LayoutLocationResolver.Locate(book, layout, Exhaust(backward, book, layout, end)).PageNumber);
+        }
+    }
+
+    private static ReadingLocation Exhaust(
+        Func<Book, BookLayout, ReadingLocation, ReadingLocation?> move,
+        Book book,
+        BookLayout layout,
+        ReadingLocation current)
+    {
+        for (int step = 0; step < 200; step++)
+        {
+            if (move(book, layout, current) is not ReadingLocation next)
+            {
+                return current;
+            }
+
+            current = next;
+        }
+
+        throw new InvalidOperationException("Navigation does not terminate.");
     }
 
     private static Book CreateBook(params ReadingSection[] sections) =>

@@ -20,8 +20,9 @@ public static class EpubPublicationValidator
 
         try
         {
-            using EpubContainer container = EpubContainer.Open(filePath);
-            return Validate(container);
+            EpubRecoveryLog log = new();
+            using EpubContainer container = EpubContainer.OpenRecovering(filePath, log);
+            return Validate(container, log);
         }
         catch (EpubContainerException exception)
         {
@@ -35,8 +36,9 @@ public static class EpubPublicationValidator
 
         try
         {
-            using EpubContainer container = EpubContainer.Open(stream, leaveOpen);
-            return Validate(container);
+            EpubRecoveryLog log = new();
+            using EpubContainer container = EpubContainer.OpenRecovering(stream, leaveOpen, log);
+            return Validate(container, log);
         }
         catch (EpubContainerException exception)
         {
@@ -47,91 +49,51 @@ public static class EpubPublicationValidator
     public static EpubValidationResult Validate(EpubContainer container)
     {
         ArgumentNullException.ThrowIfNull(container);
-        List<EpubDiagnostic> diagnostics = [];
+        return Validate(container, new EpubRecoveryLog());
+    }
 
-        EpubProtectionReport protection;
+    /// <summary>
+    /// A publication is rejected only when nothing readable can be extracted from it; every other defect becomes
+    /// a diagnostic on a readable book.
+    /// </summary>
+    private static EpubValidationResult Validate(EpubContainer container, EpubRecoveryLog log)
+    {
+        List<EpubDiagnostic> diagnostics = [];
+        EpubProtectionReport protection = EpubProtectionInspector.InspectRecovering(container, log);
+        AddProtectionInformation(protection, diagnostics);
+
+        EpubPackageDocument package;
+        EpubBookRecoveryResult recovery;
         try
         {
-            protection = EpubProtectionInspector.Inspect(container);
+            package = EpubPackageReader.ReadForRecovery(container, log);
+            EpubNavigationDocument? navigation = EpubNavigationRecovery.Read(container, package, log);
+            recovery = EpubBookReader.ReadRecovering(container, package, navigation, GetProtectedPaths(protection));
         }
-        catch (EpubProtectionException exception)
+        catch (EpubPackageException exception)
         {
-            diagnostics.Add(ProtectionDiagnostic(exception));
-            return Invalid(diagnostics);
+            return Unreadable(protection, diagnostics, PackageDiagnostic(exception));
+        }
+        catch (EpubContentException exception)
+        {
+            return Unreadable(protection, diagnostics, ContentDiagnostic(exception));
         }
         catch (EpubContainerException exception)
         {
-            diagnostics.Add(ContainerDiagnostic(exception));
-            return Invalid(diagnostics);
+            return Unreadable(protection, diagnostics, ContainerDiagnostic(exception));
         }
-
-        AddProtectionInformation(protection, diagnostics);
 
         if (protection.HasUnsupportedEncryption)
         {
             diagnostics.Add(new EpubDiagnostic(
-                EpubDiagnosticCodes.UnsupportedEncryption,
-                EpubDiagnosticSeverity.Error,
+                EpubDiagnosticCodes.EncryptedResourcesNotRead,
+                EpubDiagnosticSeverity.Warning,
                 EpubDiagnosticCategory.Protection,
-                "L'EPUB contiene una o più risorse cifrate. EReader supporta solo EPUB senza DRM/cifratura; non viene tentata alcuna decrittazione."));
-            return Unsupported(protection, diagnostics);
+                "Alcune risorse sono cifrate: EReader non le decritta e mostra soltanto il contenuto in chiaro."));
         }
 
-        EpubPackageDocument package;
-        try
-        {
-            package = EpubPackageReader.ReadForRecovery(container);
-            EpubProtectionInspector.ValidateAgainstPackage(protection, package);
-        }
-        catch (EpubPackageException exception)
-        {
-            diagnostics.Add(PackageDiagnostic(exception));
-            return Invalid(protection, diagnostics);
-        }
-        catch (EpubProtectionException exception)
-        {
-            diagnostics.Add(ProtectionDiagnostic(exception));
-            return Invalid(protection, diagnostics);
-        }
-        catch (EpubContainerException exception)
-        {
-            diagnostics.Add(ContainerDiagnostic(exception));
-            return Invalid(protection, diagnostics);
-        }
-
-        EpubNavigationDocument? navigation = TryReadNavigation(
-            container,
-            package,
-            out EpubDiagnostic? navigationDiagnostic,
-            out bool navigationFailureIsFatal);
-        if (navigationFailureIsFatal)
-        {
-            diagnostics.Add(navigationDiagnostic
-                ?? throw new InvalidOperationException("Una failure navigation fatal deve produrre una diagnostica."));
-            return Invalid(protection, diagnostics);
-        }
-
-        EpubBookRecoveryResult recovery;
-        try
-        {
-            recovery = EpubBookReader.ReadRecovering(container, package, navigation);
-        }
-        catch (EpubContentException exception)
-        {
-            diagnostics.Add(ContentDiagnostic(exception));
-            return Invalid(protection, diagnostics);
-        }
-        catch (EpubContainerException exception)
-        {
-            diagnostics.Add(ContainerDiagnostic(exception));
-            return Invalid(protection, diagnostics);
-        }
-
-        if (navigationDiagnostic is not null)
-        {
-            diagnostics.Add(navigationDiagnostic);
-        }
-
+        // Promises about continued reading are reported only once a readable book exists.
+        diagnostics.AddRange(log.CreateDiagnostics());
         AddContentRecoveryDiagnostics(recovery.Issues, diagnostics);
         AddMissingResourceDiagnostics(container, package, recovery.Book, diagnostics);
 
@@ -142,44 +104,27 @@ public static class EpubPublicationValidator
             diagnostics);
     }
 
-    private static EpubNavigationDocument? TryReadNavigation(
-        EpubContainer container,
-        EpubPackageDocument package,
-        out EpubDiagnostic? diagnostic,
-        out bool failureIsFatal)
+    private static EpubValidationResult Unreadable(
+        EpubProtectionReport protection,
+        List<EpubDiagnostic> diagnostics,
+        EpubDiagnostic failure)
     {
-        diagnostic = null;
-        failureIsFatal = false;
+        if (!protection.HasUnsupportedEncryption)
+        {
+            diagnostics.Add(failure);
+            return new EpubValidationResult(EpubValidationStatus.Invalid, null, protection, diagnostics);
+        }
 
-        try
-        {
-            return EpubNavigationReader.Read(container, package);
-        }
-        catch (EpubNavigationException exception)
-        {
-            diagnostic = new EpubDiagnostic(
-                EpubDiagnosticCodes.NavigationUnavailable,
-                EpubDiagnosticSeverity.Error,
-                EpubDiagnosticCategory.Navigation,
-                $"Indice di navigazione non utilizzabile; la lettura continua senza TOC: {exception.Message}");
-            return null;
-        }
-        catch (EpubContainerException exception) when (exception.ErrorCode == EpubContainerErrorCode.EntryNotFound)
-        {
-            diagnostic = new EpubDiagnostic(
-                EpubDiagnosticCodes.NavigationUnavailable,
-                EpubDiagnosticSeverity.Error,
-                EpubDiagnosticCategory.Navigation,
-                $"Indice di navigazione non disponibile nel contenitore; la lettura continua senza TOC: {exception.Message}");
-            return null;
-        }
-        catch (EpubContainerException exception)
-        {
-            diagnostic = ContainerDiagnostic(exception);
-            failureIsFatal = true;
-            return null;
-        }
+        diagnostics.Add(new EpubDiagnostic(
+            EpubDiagnosticCodes.UnsupportedEncryption,
+            EpubDiagnosticSeverity.Error,
+            EpubDiagnosticCategory.Protection,
+            "L'EPUB contiene una o più risorse cifrate. EReader supporta solo EPUB senza DRM/cifratura; non viene tentata alcuna decrittazione."));
+        return new EpubValidationResult(EpubValidationStatus.Unsupported, null, protection, diagnostics);
     }
+
+    private static HashSet<string> GetProtectedPaths(EpubProtectionReport protection) =>
+        protection.Resources.Select(resource => resource.Path.Value).ToHashSet(StringComparer.Ordinal);
 
     private static void AddContentRecoveryDiagnostics(
         ReadOnlyCollection<EpubContentRecoveryIssue> issues,
@@ -213,6 +158,26 @@ public static class EpubPublicationValidator
                     EpubDiagnosticCodes.NavigationTargetDropped,
                     EpubDiagnosticSeverity.Error,
                     EpubDiagnosticCategory.Navigation,
+                    issue.Message),
+                EpubContentRecoveryKind.DuplicateAnchorIgnored => new EpubDiagnostic(
+                    EpubDiagnosticCodes.DuplicateAnchorIgnored,
+                    EpubDiagnosticSeverity.Warning,
+                    EpubDiagnosticCategory.Content,
+                    issue.Message),
+                EpubContentRecoveryKind.PrimaryContentUnavailable => new EpubDiagnostic(
+                    EpubDiagnosticCodes.PrimaryContentUnavailable,
+                    EpubDiagnosticSeverity.Error,
+                    EpubDiagnosticCategory.Content,
+                    issue.Message),
+                EpubContentRecoveryKind.ContentPartiallyRecovered => new EpubDiagnostic(
+                    EpubDiagnosticCodes.ContentPartiallyRecovered,
+                    EpubDiagnosticSeverity.Error,
+                    EpubDiagnosticCategory.Content,
+                    issue.Message),
+                EpubContentRecoveryKind.UnavailableImageReplaced => new EpubDiagnostic(
+                    EpubDiagnosticCodes.UnavailableImageReplaced,
+                    EpubDiagnosticSeverity.Error,
+                    EpubDiagnosticCategory.Content,
                     issue.Message),
                 _ => throw new ArgumentOutOfRangeException(nameof(issues), issue.Kind, "Recovery EPUB non supportata."),
             });
@@ -328,13 +293,6 @@ public static class EpubPublicationValidator
             EpubDiagnosticCategory.Container,
             exception.Message);
 
-    private static EpubDiagnostic ProtectionDiagnostic(EpubProtectionException exception) =>
-        new(
-            EnumCode("PROTECTION", (int)exception.ErrorCode),
-            EpubDiagnosticSeverity.Error,
-            EpubDiagnosticCategory.Protection,
-            exception.Message);
-
     private static EpubDiagnostic PackageDiagnostic(EpubPackageException exception) =>
         new(
             EnumCode("PACKAGE", (int)exception.ErrorCode),
@@ -353,18 +311,5 @@ public static class EpubPublicationValidator
         $"ER-EPUB-{area}-{value:D3}";
 
     private static EpubValidationResult Invalid(EpubDiagnostic diagnostic) =>
-        Invalid([diagnostic]);
-
-    private static EpubValidationResult Invalid(List<EpubDiagnostic> diagnostics) =>
-        new(EpubValidationStatus.Invalid, null, null, diagnostics);
-
-    private static EpubValidationResult Invalid(
-        EpubProtectionReport protection,
-        List<EpubDiagnostic> diagnostics) =>
-        new(EpubValidationStatus.Invalid, null, protection, diagnostics);
-
-    private static EpubValidationResult Unsupported(
-        EpubProtectionReport protection,
-        List<EpubDiagnostic> diagnostics) =>
-        new(EpubValidationStatus.Unsupported, null, protection, diagnostics);
+        new(EpubValidationStatus.Invalid, null, null, [diagnostic]);
 }

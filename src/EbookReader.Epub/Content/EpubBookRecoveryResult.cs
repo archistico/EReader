@@ -10,6 +10,10 @@ internal enum EpubContentRecoveryKind
     InternalHyperlinkDropped = 2,
     UnsafeExternalHyperlinkSuppressed = 3,
     NavigationTargetDropped = 4,
+    DuplicateAnchorIgnored = 5,
+    UnavailableImageReplaced = 6,
+    PrimaryContentUnavailable = 7,
+    ContentPartiallyRecovered = 8,
 }
 
 internal sealed class EpubContentRecoveryIssue

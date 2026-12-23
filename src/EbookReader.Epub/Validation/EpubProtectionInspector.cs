@@ -21,6 +21,20 @@ public static class EpubProtectionInspector
     private static readonly XNamespace ContainerNamespace = ContainerNamespaceValue;
     private static readonly XNamespace XmlEncryptionNamespace = XmlEncryptionNamespaceValue;
 
+    // Besides font/*, types found in EPUB 2 and early EPUB 3 publications.
+    private static readonly HashSet<string> FontMediaTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "application/vnd.ms-opentype",
+        "application/font-sfnt",
+        "application/font-woff",
+        "application/font-woff2",
+        "application/x-font-ttf",
+        "application/x-font-truetype",
+        "application/x-font-otf",
+        "application/x-font-opentype",
+        "application/x-font-woff",
+    };
+
     private static readonly HashSet<string> ForbiddenProtectedPaths = new(StringComparer.Ordinal)
     {
         "mimetype",
@@ -90,6 +104,67 @@ public static class EpubProtectionInspector
             hasEncryptionDocument: true,
             hasRightsManagementDocument,
             resources);
+    }
+
+    /// <summary>
+    /// Operational inspection: unusable declarations are ignored, usable ones still mark resources that must never be
+    /// shown as text. Nothing is decrypted.
+    /// </summary>
+    internal static EpubProtectionReport InspectRecovering(EpubContainer container, EpubRecoveryLog log)
+    {
+        try
+        {
+            return Inspect(container);
+        }
+        catch (EpubProtectionException exception)
+        {
+            log.AddFormalDefect(exception.Message);
+        }
+        catch (EpubContainerException exception)
+        {
+            log.AddFormalDefect(exception.Message);
+        }
+
+        return new EpubProtectionReport(
+            hasEncryptionDocument: true,
+            container.Contains(OcfPath.FromArchiveEntry(RightsManagementDocumentPath)),
+            ReadUsableDeclarations(container));
+    }
+
+    private static List<EpubProtectedResource> ReadUsableDeclarations(EpubContainer container)
+    {
+        XDocument document;
+        try
+        {
+            using Stream stream = container.OpenEntry(OcfPath.FromArchiveEntry(EncryptionDocumentPath));
+            document = LoadEncryptionXml(stream);
+        }
+        catch (EpubProtectionException)
+        {
+            return [];
+        }
+        catch (EpubContainerException)
+        {
+            return [];
+        }
+
+        Dictionary<string, EpubProtectedResource> resources = new(StringComparer.Ordinal);
+        foreach (XElement encryptedData in document
+                     .Descendants(XmlEncryptionNamespace + "EncryptedData")
+                     .Take(EpubProtectionLimits.MaxProtectedResources))
+        {
+            try
+            {
+                EpubProtectedResource resource = ReadProtectedResource(container, encryptedData);
+                resources.TryAdd(resource.Path.Value, resource);
+            }
+            catch (EpubProtectionException)
+            {
+                // Already reported by the strict inspection; the other declarations still count.
+            }
+        }
+
+        return [.. resources.Values];
     }
 
     public static void ValidateAgainstPackage(
@@ -256,8 +331,7 @@ public static class EpubProtectionInspector
 
     private static bool IsFontMediaType(string mediaType) =>
         mediaType.StartsWith("font/", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(mediaType, "application/vnd.ms-opentype", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(mediaType, "application/font-sfnt", StringComparison.OrdinalIgnoreCase);
+        FontMediaTypes.Contains(mediaType);
 
     private static EpubProtectionException Error(
         EpubProtectionErrorCode errorCode,

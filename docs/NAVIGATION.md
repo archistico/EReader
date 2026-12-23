@@ -90,7 +90,7 @@ M0.5 conserva path + fragment senza aprire i Content Document. **M0.6 completa i
 - URL assoluti rifiutati nei navigation aid supportati;
 - query locali rifiutate;
 - traversal e separator percent-encoded rifiutati tramite `OcfPath`;
-- DTD proibiti in `nav.xhtml`;
+- `nav.xhtml` ammette soltanto un DOCTYPE `html` senza internal subset; nessuna DTD esterna viene recuperata;
 - solo DOCTYPE NCX canonico ammesso, senza internal subset e senza resolver esterno; espansione di entità bounded come difesa aggiuntiva.
 
 ## Evoluzione dopo M0.5
@@ -99,7 +99,7 @@ M0.5 si fermava alla normalizzazione della navigation. Le milestone successive h
 
 ## M3.10 — Navigation degradabile
 
-La navigation non è più un prerequisito assoluto quando il reading order principale è sano. Navigation assente o non utilizzabile produce una diagnostica recuperabile e `TableOfContents.Empty`; un TOC sintatticamente valido ma con target non risolvibili viene scartato integralmente, senza costruire un indice parzialmente ambiguo. Corruzioni del contenitore sottostante restano fatal document errors.
+La navigation non è più un prerequisito assoluto quando il reading order principale è sano. Navigation assente o non utilizzabile produce una diagnostica recuperabile e `TableOfContents.Empty`; un target non risolvibile viene scartato singolarmente (M3.11). Una entry di navigation danneggiata equivale a navigation assente.
 
 
 ## M3.11 — Target TOC degradabili granularmente
@@ -107,3 +107,8 @@ La navigation non è più un prerequisito assoluto quando il reading order princ
 M3.11 restringe la recovery della navigation alla singola destinazione difettosa. Un nodo con path/fragment non risolvibile produce `ER-EPUB-RECOVERY-NAVIGATION-003`: se è una foglia viene omesso; se contiene figli validi resta nel `TableOfContents` come grouping node non navigabile (`Target == null`) e conserva label e figli; un grouping che, dopo la recovery dei discendenti, resta senza target e senza figli viene omesso. Fratelli e discendenti con target validi restano azionabili.
 
 Il parser strict resta invariato: la granularità M3.11 appartiene al percorso recovery-aware della facade di validazione. Nessun target viene cercato fuori dal package e nessun anchor simile viene indovinato.
+
+
+## Recupero di un indice malformato (ADR-0058)
+
+Nel percorso operativo la lettura strict viene tentata per prima. Se fallisce, `EpubNavigationRecovery` raccoglie le voci utilizzabili: prima dal `nav` di tipo `toc`, poi da un NCX dichiarato nel package. `page-list` e `landmarks` difettosi non influiscono sul TOC. Una voce senza etichetta o destinazione viene omessa e i suoi figli salgono di un livello. L'esito è `ER-EPUB-RECOVERY-NAVIGATION-004`; se non resta nulla, `ER-EPUB-RECOVERY-NAVIGATION-001` e TOC vuoto. Il TOC non viene mai generato dallo spine.

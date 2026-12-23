@@ -66,6 +66,8 @@ Formato adottato: numero progressivo, titolo, stato, data, contesto, decisione, 
 | [0054](0054-degraded-reading-recovers-only-deterministic-nonessential-failures.md) | Degraded reading solo per failure non essenziali e deterministicamente recuperabili | Accepted |
 | [0055](0055-broken-links-degrade-without-escaping-publication.md) | Broken link degradati senza uscire dalla pubblicazione | Accepted |
 | [0056](0056-unexpected-failures-are-contained-only-at-composition-root.md) | Failure inattese contenute solo al composition root | Accepted / validated with M3.13 Hotfix 1 |
+| [0057](0057-reliability-is-gated-by-versioned-on-disk-epub-corpus.md) | Affidabilità verificata da un corpus EPUB versionato | Accepted |
+| [0058](0058-only-unreadable-publications-are-rejected.md) | Si rifiuta soltanto una pubblicazione da cui non si può leggere nulla | Accepted |
 
 ## Stati
 

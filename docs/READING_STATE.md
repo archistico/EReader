@@ -120,3 +120,10 @@ Lo schema 3 aggiunge `history`, una lista bounded di massimo 200 libri recenti. 
 ## M3.7 — schema 4 annotations
 
 Schema 4 aggiunge `highlights` e `notes`. Gli schema 1/2/3 restano leggibili e producono collezioni annotazioni vuote. Gli highlight sono `Start` inclusivo / `End` esclusivo in UTF-16 e M3.7 li crea nello stesso blocco; le note sono ancorate a `ReadingLocation`. Nessuna coordinata di layout viene aggiunta allo stato. Vedi `HIGHLIGHTS_NOTES.md` e ADR-0051.
+
+
+## Stato esistente non leggibile
+
+Se `state.json` è corrotto, oltre il limite o scritto da una versione più recente, `Save` lo rinomina in `state.json.invalid-<data UTC>` prima di scrivere il nuovo stato. Segnalibri, note ed evidenziazioni degli altri libri restano così recuperabili.
+
+Se invece il file non è accessibile (bloccato o senza permessi), la sessione prosegue senza persistenza: il contenuto potrebbe essere integro e non va sovrascritto.

@@ -100,8 +100,8 @@ public static class EpubNavigationReader
             stream,
             EpubNavigationErrorCode.NavigationDocumentTooLarge,
             EpubNavigationErrorCode.InvalidNavigationXhtml,
-            "Navigation Document XHTML",
-            allowDoctype: false);
+            "Navigation Document XHTML");
+        ValidateXhtmlDoctype(document);
 
         XElement? root = document.Root;
         if (root is null ||
@@ -185,8 +185,7 @@ public static class EpubNavigationReader
             stream,
             EpubNavigationErrorCode.NcxDocumentTooLarge,
             EpubNavigationErrorCode.InvalidNcxXml,
-            "NCX",
-            allowDoctype: true);
+            "NCX");
 
         XElement? root = document.Root;
         if (root is null ||
@@ -535,6 +534,24 @@ public static class EpubNavigationReader
         return item.LocalPath;
     }
 
+    private static void ValidateXhtmlDoctype(XDocument document)
+    {
+        XDocumentType? documentType = document.DocumentType;
+        if (documentType is null)
+        {
+            return;
+        }
+
+        // External identifiers are tolerated but never fetched: XmlResolver is null.
+        if (!string.Equals(documentType.Name, "html", StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrWhiteSpace(documentType.InternalSubset))
+        {
+            throw Error(
+                EpubNavigationErrorCode.InvalidNavigationXhtml,
+                "Il Navigation Document può dichiarare soltanto un DOCTYPE html senza internal subset.");
+        }
+    }
+
     private static bool ValidateNcxDoctype(XDocument document)
     {
         XDocumentType? documentType = document.DocumentType;
@@ -560,8 +577,7 @@ public static class EpubNavigationReader
         Stream stream,
         EpubNavigationErrorCode tooLargeCode,
         EpubNavigationErrorCode invalidXmlCode,
-        string description,
-        bool allowDoctype)
+        string description)
     {
         using MemoryStream bounded = new();
         byte[] buffer = new byte[16 * 1024];
@@ -589,7 +605,7 @@ public static class EpubNavigationReader
         bounded.Position = 0;
         XmlReaderSettings settings = new()
         {
-            DtdProcessing = allowDoctype ? DtdProcessing.Parse : DtdProcessing.Prohibit,
+            DtdProcessing = DtdProcessing.Parse,
             XmlResolver = null,
             MaxCharactersInDocument = EpubNavigationLimits.MaxDocumentBytes,
             MaxCharactersFromEntities = 4_096,

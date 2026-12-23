@@ -1,6 +1,7 @@
 using EbookReader.Domain.Resources;
 using EbookReader.Epub.Container;
 using EbookReader.Epub.Package;
+using EbookReader.Epub.Validation;
 
 namespace EbookReader.Epub.Resources;
 
@@ -17,8 +18,10 @@ public static class EpubImageResourceReader
         ArgumentException.ThrowIfNullOrWhiteSpace(epubFilePath);
         ArgumentNullException.ThrowIfNull(resourceId);
 
-        using EpubContainer container = EpubContainer.Open(epubFilePath);
-        EpubPackageDocument package = EpubPackageReader.ReadForRecovery(container);
+        // Same tolerant path as the validator, which has already reported these defects.
+        EpubRecoveryLog log = new();
+        using EpubContainer container = EpubContainer.OpenRecovering(epubFilePath, log);
+        EpubPackageDocument package = EpubPackageReader.ReadForRecovery(container, log);
         EpubManifestItem? item = package.Manifest.SingleOrDefault(candidate =>
             string.Equals(candidate.Id, resourceId.Value, StringComparison.Ordinal));
 
@@ -82,7 +85,8 @@ public static class EpubImageResourceReader
 
     private static string GetSafeRasterExtension(string mediaType)
     {
-        if (string.Equals(mediaType, "image/jpeg", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(mediaType, "image/jpeg", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(mediaType, "image/jpg", StringComparison.OrdinalIgnoreCase))
         {
             return ".jpg";
         }

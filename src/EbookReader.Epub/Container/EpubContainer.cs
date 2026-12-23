@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using EbookReader.Epub.Validation;
 
 namespace EbookReader.Epub.Container;
 
@@ -21,6 +22,7 @@ public sealed class EpubContainer : IDisposable
     private readonly ZipArchive _archive;
     private readonly bool _leaveOpen;
     private readonly ReadOnlyDictionary<string, ZipArchiveEntry> _entries;
+    private readonly EpubContainerException? _rootFileFailure;
     private bool _disposed;
 
     private EpubContainer(
@@ -28,13 +30,15 @@ public sealed class EpubContainer : IDisposable
         ZipArchive archive,
         bool leaveOpen,
         Dictionary<string, ZipArchiveEntry> entries,
-        ReadOnlyCollection<EpubRootFile> rootFiles)
+        ReadOnlyCollection<EpubRootFile> rootFiles,
+        EpubContainerException? rootFileFailure)
     {
         _sourceStream = sourceStream;
         _archive = archive;
         _leaveOpen = leaveOpen;
         _entries = new ReadOnlyDictionary<string, ZipArchiveEntry>(entries);
         RootFiles = rootFiles;
+        _rootFileFailure = rootFileFailure;
         EntryPaths = Array.AsReadOnly(entries.Keys.Order(StringComparer.Ordinal).ToArray());
     }
 
@@ -44,7 +48,25 @@ public sealed class EpubContainer : IDisposable
 
     public IReadOnlyList<string> EntryPaths { get; }
 
-    public static EpubContainer Open(string filePath)
+    /// <summary>
+    /// Why a tolerantly opened container has no usable package document (<see cref="RootFiles"/> is then empty).
+    /// </summary>
+    internal EpubContainerException? RootFileFailure => _rootFileFailure;
+
+    public static EpubContainer Open(string filePath) => OpenFile(filePath, log: null);
+
+    public static EpubContainer Open(Stream stream, bool leaveOpen = false) => OpenCore(stream, leaveOpen, log: null);
+
+    /// <summary>
+    /// Opens a formally defective container. Unsafe entries stay unreachable: they are dropped from the index
+    /// instead of making the rest of the publication unreadable.
+    /// </summary>
+    internal static EpubContainer OpenRecovering(string filePath, EpubRecoveryLog log) => OpenFile(filePath, log);
+
+    internal static EpubContainer OpenRecovering(Stream stream, bool leaveOpen, EpubRecoveryLog log) =>
+        OpenCore(stream, leaveOpen, log);
+
+    private static EpubContainer OpenFile(string filePath, EpubRecoveryLog? log)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
 
@@ -59,7 +81,7 @@ public sealed class EpubContainer : IDisposable
 
         try
         {
-            EpubContainer container = Open(stream, leaveOpen: false);
+            EpubContainer container = OpenCore(stream, leaveOpen: false, log);
             ownershipTransferred = true;
             return container;
         }
@@ -72,7 +94,7 @@ public sealed class EpubContainer : IDisposable
         }
     }
 
-    public static EpubContainer Open(Stream stream, bool leaveOpen = false)
+    private static EpubContainer OpenCore(Stream stream, bool leaveOpen, EpubRecoveryLog? log)
     {
         ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanRead || !stream.CanSeek)
@@ -80,7 +102,7 @@ public sealed class EpubContainer : IDisposable
             throw new ArgumentException("Lo stream EPUB deve essere leggibile e seekable.", nameof(stream));
         }
 
-        ValidateFirstLocalHeader(stream);
+        TryValidate(() => ValidateFirstLocalHeader(stream), log);
 
         ZipArchive archive;
         try
@@ -108,11 +130,13 @@ public sealed class EpubContainer : IDisposable
         {
             try
             {
-                Dictionary<string, ZipArchiveEntry> entries = BuildEntryIndex(archive);
-                ValidateMimeTypeEntry(entries);
-                ReadOnlyCollection<EpubRootFile> rootFiles = ReadRootFiles(entries);
-                ValidateRootFilesExist(entries, rootFiles);
-                EpubContainer container = new(stream, archive, leaveOpen, entries, rootFiles);
+                Dictionary<string, ZipArchiveEntry> entries = BuildEntryIndex(archive, log);
+                TryValidate(() => ValidateMimeTypeEntry(entries), log);
+                ReadOnlyCollection<EpubRootFile> rootFiles = LocateRootFiles(
+                    entries,
+                    log,
+                    out EpubContainerException? rootFileFailure);
+                EpubContainer container = new(stream, archive, leaveOpen, entries, rootFiles, rootFileFailure);
                 opened = true;
                 return container;
             }
@@ -225,7 +249,7 @@ public sealed class EpubContainer : IDisposable
         }
     }
 
-    private static Dictionary<string, ZipArchiveEntry> BuildEntryIndex(ZipArchive archive)
+    private static Dictionary<string, ZipArchiveEntry> BuildEntryIndex(ZipArchive archive, EpubRecoveryLog? log)
     {
         if (archive.Entries.Count > EpubContainerLimits.MaxEntries)
         {
@@ -244,26 +268,123 @@ public sealed class EpubContainer : IDisposable
                 continue;
             }
 
-            OcfPath path = OcfPath.FromArchiveEntry(entry.FullName);
-            ValidateArchiveEntrySecurity(entry, path);
-
-            if (entry.Length > EpubContainerLimits.MaxTotalUncompressedBytes - totalUncompressedBytes)
+            try
             {
-                throw new EpubContainerException(
-                    EpubContainerErrorCode.ArchiveUncompressedSizeTooLarge,
-                    $"Il contenitore supera il limite cumulativo di {EpubContainerLimits.MaxTotalUncompressedBytes} byte decompressi dichiarati.");
+                IndexEntry(entry, log is not null, entries, ref totalUncompressedBytes);
             }
-
-            totalUncompressedBytes += entry.Length;
-            if (!entries.TryAdd(path.Value, entry))
+            catch (EpubContainerException exception) when (log is not null)
             {
-                throw new EpubContainerException(
-                    EpubContainerErrorCode.DuplicateContainerEntry,
-                    $"Entry OCF duplicata: '{path.Value}'.");
+                log.AddIgnoredEntry(exception.Message);
             }
         }
 
         return entries;
+    }
+
+    private static void IndexEntry(
+        ZipArchiveEntry entry,
+        bool acceptsBackslash,
+        Dictionary<string, ZipArchiveEntry> entries,
+        ref long totalUncompressedBytes)
+    {
+        string name = acceptsBackslash ? entry.FullName.Replace('\\', '/') : entry.FullName;
+        if (acceptsBackslash && name.EndsWith('/'))
+        {
+            return;
+        }
+
+        OcfPath path = OcfPath.FromArchiveEntry(name);
+        ValidateArchiveEntrySecurity(entry, path);
+
+        if (entry.Length > EpubContainerLimits.MaxTotalUncompressedBytes - totalUncompressedBytes)
+        {
+            throw new EpubContainerException(
+                EpubContainerErrorCode.ArchiveUncompressedSizeTooLarge,
+                $"Il contenitore supera il limite cumulativo di {EpubContainerLimits.MaxTotalUncompressedBytes} byte decompressi dichiarati.");
+        }
+
+        if (!entries.TryAdd(path.Value, entry))
+        {
+            throw new EpubContainerException(
+                EpubContainerErrorCode.DuplicateContainerEntry,
+                $"Entry OCF duplicata: '{path.Value}'.");
+        }
+
+        totalUncompressedBytes += entry.Length;
+    }
+
+    private static void TryValidate(Action validate, EpubRecoveryLog? log)
+    {
+        try
+        {
+            validate();
+        }
+        catch (EpubContainerException exception) when (log is not null)
+        {
+            log.AddFormalDefect(exception.Message);
+        }
+    }
+
+    private static ReadOnlyCollection<EpubRootFile> LocateRootFiles(
+        Dictionary<string, ZipArchiveEntry> entries,
+        EpubRecoveryLog? log,
+        out EpubContainerException? failure)
+    {
+        failure = null;
+        try
+        {
+            ReadOnlyCollection<EpubRootFile> rootFiles = ReadRootFiles(entries);
+            ValidateRootFilesExist(entries, rootFiles);
+            return rootFiles;
+        }
+        catch (EpubContainerException exception) when (log is not null)
+        {
+            ReadOnlyCollection<EpubRootFile> found = FindRootFiles(entries);
+            if (found.Count == 0)
+            {
+                failure = exception;
+            }
+            else
+            {
+                log.AddFormalDefect(exception.Message);
+            }
+
+            return found;
+        }
+    }
+
+    /// <summary>Existing rootfiles still named by container.xml, otherwise any .opf, closest to the root first.</summary>
+    private static ReadOnlyCollection<EpubRootFile> FindRootFiles(Dictionary<string, ZipArchiveEntry> entries)
+    {
+        List<string> paths = [];
+        if (entries.TryGetValue(ContainerXmlPath, out ZipArchiveEntry? containerEntry) &&
+            containerEntry.Length <= EpubContainerLimits.MaxContainerXmlBytes)
+        {
+            try
+            {
+                paths.AddRange(LoadContainerXml(containerEntry)
+                    .Descendants()
+                    .Where(element => element.Name.LocalName == "rootfile")
+                    .Select(element => ((string?)element.Attribute("full-path"))?.Trim().TrimStart('/') ?? string.Empty)
+                    .Where(entries.ContainsKey));
+            }
+            catch (EpubContainerException)
+            {
+                // Unreadable container.xml: rely on the archive listing below.
+            }
+        }
+
+        paths.AddRange(entries.Keys
+            .Where(path => path.EndsWith(".opf", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(path => path.Count(character => character == '/'))
+            .ThenBy(path => path, StringComparer.Ordinal));
+
+        return paths
+            .Distinct(StringComparer.Ordinal)
+            .Take(EpubContainerLimits.MaxRootfiles)
+            .Select(path => new EpubRootFile(OcfPath.FromArchiveEntry(path), EpubRootFile.PackageDocumentMediaType))
+            .ToList()
+            .AsReadOnly();
     }
 
     private static void ValidateArchiveEntrySecurity(ZipArchiveEntry entry, OcfPath path)

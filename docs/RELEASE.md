@@ -45,6 +45,18 @@ La versione può essere passata anche con il prefisso `v`; lo script lo normaliz
 
 Richiede `dotnet`, `tar` e `zip`. Anche questa variante esegue prima `clean.sh` e `validate.sh`.
 
+## Versione portabile con dati propri
+
+`ereader.exe` si può copiare su una chiavetta e usare senza installare .NET. Per tenere accanto all'eseguibile anche posizione, bookmark, note e preferenze, imposta i percorsi prima di avviarlo:
+
+```powershell
+$env:EREADER_STATE_FILE = Join-Path (Get-Location).Path "data\state.json"
+$env:EREADER_CONFIG_FILE = Join-Path (Get-Location).Path "data\config.json"
+.\ereader.exe ".\Books\book.epub"
+```
+
+Le variabili valgono solo per la sessione corrente di PowerShell; la cartella deve essere scrivibile. All'avvio le librerie native vengono estratte in `%TEMP%\.net`.
+
 ## Pulizia manuale
 
 Per eliminare tutte le cartelle `bin` e `obj` dei progetti e dei test senza toccare sorgenti, configurazione o `artifacts/`:

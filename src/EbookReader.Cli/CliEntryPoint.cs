@@ -319,7 +319,13 @@ public static class CliEntryPoint
         ReadingStateSnapshot? savedState = preloadedState;
         if (savedState is null && store is not null)
         {
-            savedState = TryLoadState(store, error);
+            savedState = TryLoadState(store, error, out bool isUnavailable);
+            if (isUnavailable)
+            {
+                // The file may be intact but locked: saving at exit would replace annotations never loaded.
+                error.WriteLine("ER-STATE-LOAD-003: posizione, bookmark e note di questa sessione non verranno salvati.");
+                store = null;
+            }
         }
 
         ReadingHistoryEntry? matchingHistory = historyEntry
@@ -424,8 +430,15 @@ public static class CliEntryPoint
         }
     }
 
-    private static ReadingStateSnapshot? TryLoadState(JsonReadingStateStore store, TextWriter error)
+    private static ReadingStateSnapshot? TryLoadState(JsonReadingStateStore store, TextWriter error) =>
+        TryLoadState(store, error, out _);
+
+    private static ReadingStateSnapshot? TryLoadState(
+        JsonReadingStateStore store,
+        TextWriter error,
+        out bool isUnavailable)
     {
+        isUnavailable = false;
         try
         {
             return store.Load();
@@ -438,11 +451,13 @@ public static class CliEntryPoint
         catch (UnauthorizedAccessException exception)
         {
             error.WriteLine($"ER-STATE-LOAD-002: impossibile leggere lo stato: {exception.Message}");
+            isUnavailable = true;
             return null;
         }
         catch (IOException exception)
         {
             error.WriteLine($"ER-STATE-LOAD-002: impossibile leggere lo stato: {exception.Message}");
+            isUnavailable = true;
             return null;
         }
     }
@@ -451,7 +466,11 @@ public static class CliEntryPoint
     {
         try
         {
-            store.Save(state);
+            string? preservedPath = store.Save(state);
+            if (preservedPath is not null)
+            {
+                error.WriteLine($"ER-STATE-SAVE-002: il precedente file di stato non era leggibile ed è stato conservato in: {preservedPath}");
+            }
         }
         catch (UnauthorizedAccessException exception)
         {

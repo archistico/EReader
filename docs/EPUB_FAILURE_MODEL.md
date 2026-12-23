@@ -56,12 +56,11 @@ Il documento non può essere aperto o continuato in modo affidabile.
 
 Esempi:
 
-- archivio non interpretabile come container EPUB supportato;
-- `container.xml` non utilizzabile;
-- Package Document OPF assente o non determinabile;
-- nessun contenuto leggibile nello spine dopo le recovery ammesse;
-- contenuto essenziale cifrato con meccanismo non supportato;
-- struttura talmente ambigua da richiedere guessing.
+- file che non è un archivio ZIP leggibile;
+- archivio senza alcun documento XHTML/HTML;
+- nessun capitolo primary leggibile dopo le recovery ammesse, anche perché cifrato.
+
+Container, package o indice difettosi non sono fatali da soli: vedi [ADR-0058](adr/0058-only-unreadable-publications-are-rejected.md).
 
 Effetto richiesto:
 
@@ -115,7 +114,7 @@ In particolare:
 
 La recovery è consentita quando il risultato è determinabile dal documento e dal contratto EReader.
 
-Se due interpretazioni differenti sono entrambe plausibili e cambierebbero l'ordine o il contenuto letto, EReader deve preferire una diagnostica esplicita al guessing silenzioso.
+Se il documento non fornisce un ordine di lettura, EReader può stimarlo dai nomi dei file, ma deve dichiararlo con una diagnostica: il guessing silenzioso resta vietato.
 
 ## Relazione con M0.7
 
@@ -127,11 +126,11 @@ Vedi [`DIAGNOSTICS.md`](DIAGNOSTICS.md) per la tassonomia reader-wide e i codici
 ## Regole rese eseguibili in M3.10
 
 - navigation assente/non utilizzabile + primary content valido → `Valid` con recovery diagnostic e TOC vuoto;
-- primary spine failure → `Invalid`;
+- primary spine failure → avviso al posto del capitolo; `Invalid` solo se nessun capitolo è leggibile;
 - supplementary `linear="no"` + expected content failure → skip con recovery diagnostic;
 - immagine referenziata ma assente → `Valid` + `RecoverableError`;
 - altra risorsa locale non essenziale assente → `Valid` + `Warning`;
-- Container corruption/security continua a prevalere sulla recovery;
+- una entry non sicura o danneggiata è esclusa, non aggirata: il resto resta leggibile;
 - nessun catch-all converte un bug EReader in errore documento.
 
 

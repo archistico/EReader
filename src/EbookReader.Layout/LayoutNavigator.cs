@@ -38,13 +38,17 @@ public static class LayoutNavigator
             return null;
         }
 
-        int destination = index + delta;
-        if (destination < 0 || destination >= mapped.Count)
+        // Adjacent lines can share one logical location; stopping on it again would trap the reader there.
+        for (int destination = index + delta; destination >= 0 && destination < mapped.Count; destination += delta)
         {
-            return null;
+            ReadingLocation? location = mapped[destination].Line.StartLocation;
+            if (location != current)
+            {
+                return location;
+            }
         }
 
-        return mapped[destination].Line.StartLocation;
+        return null;
     }
 
     private static ReadingLocation? MovePage(
@@ -58,19 +62,18 @@ public static class LayoutNavigator
         ArgumentNullException.ThrowIfNull(current);
 
         LayoutPosition position = LayoutLocationResolver.Locate(book, layout, current);
-        int destinationPage = position.PageNumber + delta;
-        if (destinationPage < 1 || destinationPage > layout.Pages.Count)
+        for (int destinationPage = position.PageNumber + delta;
+             destinationPage >= 1 && destinationPage <= layout.Pages.Count;
+             destinationPage += delta)
         {
-            return null;
-        }
-
-        LayoutPage page = layout.Pages[destinationPage - 1];
-        for (int lineIndex = 0; lineIndex < page.Lines.Count; lineIndex++)
-        {
-            VisualLine line = page.Lines[lineIndex];
-            if (line.StartLocation is ReadingLocation location)
+            foreach (VisualLine line in layout.Pages[destinationPage - 1].Lines)
             {
-                return location;
+                // Accept only locations that resolve beyond the current page, otherwise the reader would not move.
+                if (line.StartLocation is ReadingLocation location &&
+                    Math.Sign(LayoutLocationResolver.Locate(book, layout, location).PageNumber - position.PageNumber) == delta)
+                {
+                    return location;
+                }
             }
         }
 

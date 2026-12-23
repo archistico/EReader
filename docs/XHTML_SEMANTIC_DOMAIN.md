@@ -189,3 +189,7 @@ Il parser non esegue script, non effettua fetch di rete e non trasforma path XHT
 ## M3.10 — Reading order primario e supplementare
 
 Il contenuto `linear="yes"` resta autoritativo: se non può essere letto, il documento è irrecuperabile. Un item `linear="no"` che produce un failure di contenuto atteso può invece essere saltato, mantenendo gli identificatori delle sezioni basati sull'indice spine originale. Anchor e sezioni vengono committati solo dopo il parsing riuscito del singolo Content Document, così uno skip non lascia riferimenti parziali nel Domain.
+
+## Tag XHTML autochiusi
+
+I Content Document sono XHTML, ma AngleSharp applica le regole HTML5, che ignorano la chiusura `/>` sugli elementi non void. Prima del parsing `XhtmlSelfClosingTagExpander` riscrive quindi `<a id="p1"/>` come `<a id="p1"></a>`. Senza questo passaggio `<title/>` o `<script/>` assorbirebbero il capitolo.

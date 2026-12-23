@@ -41,8 +41,10 @@ Il validator deve produrre soltanto outcome deterministici già definiti:
 
 - `Valid` senza diagnostiche per il controllo leggibile;
 - `Valid` con diagnostica per recovery/warning;
-- `Invalid` per documento strutturalmente non affidabile;
-- `Unsupported` per encryption deliberatamente fuori scope.
+- `Invalid` quando non c'è nulla di leggibile: ZIP troncato o unico capitolo mancante;
+- `Unsupported` quando l'unico capitolo è cifrato.
+
+Gli altri 17 file si aprono, con diagnostica dove c'è un difetto ([ADR-0058](adr/0058-only-unreadable-publications-are-rejected.md)).
 
 Il livello CLI deve tradurli in:
 

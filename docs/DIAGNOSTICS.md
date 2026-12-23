@@ -192,3 +192,27 @@ Il messaggio primario non accusa il documento e non mostra lo stack trace. Con `
 Il catch generale resta **fuori** da `EpubPublicationValidator`: un bug non viene trasformato in `Invalid` o `Unsupported`. Le failure process-critical (`OutOfMemoryException`, `StackOverflowException`, `AccessViolationException`) sono escluse dal containment ordinario.
 
 Vedi [`CRASH_CONTAINMENT.md`](CRASH_CONTAINMENT.md) e ADR-0056.
+
+
+## Recovery dei difetti locali del contenuto
+
+```text
+ER-EPUB-RECOVERY-CONTENT-002   id XHTML duplicati: vale la prima occorrenza (Warning)
+ER-EPUB-RECOVERY-RESOURCE-003  immagini non utilizzabili sostituite da testo (Error, quindi degraded)
+```
+
+Viene prodotta al massimo una diagnostica per tipo e per Content Document, con il numero di occorrenze e il primo valore, abbreviato e senza caratteri di controllo.
+
+## Lettura tollerante (ADR-0058)
+
+Un libro difettoso si apre con diagnostiche `Warning` o `Error`; `FatalDocumentError` resta per i libri da cui non si legge nulla. I codici sono elencati in [`VALIDATION_DIAGNOSTICS.md`](VALIDATION_DIAGNOSTICS.md). Difetti formali ed entry escluse sono raggruppati in una sola diagnostica ciascuno, con al massimo tre esempi.
+
+## Diagnostiche dello stato di lettura
+
+```text
+ER-STATE-LOAD-001  contenuto dello stato non valido, ignorato
+ER-STATE-LOAD-002  stato non accessibile
+ER-STATE-LOAD-003  dopo LOAD-002: la sessione non verrà salvata, per non sovrascrivere dati mai letti
+ER-STATE-SAVE-001  salvataggio non riuscito
+ER-STATE-SAVE-002  il precedente file illeggibile è stato conservato con un altro nome
+```

@@ -156,9 +156,9 @@ public sealed class EpubNavigationReaderTests
     }
 
     [Fact]
-    public void RejectsDoctypeInEpub3Navigation()
+    public void RejectsInternalSubsetInEpub3Navigation()
     {
-        string nav = "<!DOCTYPE html><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol><li><a href=\"Text/ch1.xhtml\">One</a></li></ol></nav></body></html>";
+        string nav = "<!DOCTYPE html [<!ENTITY x \"unsafe\">]><html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol><li><a href=\"Text/ch1.xhtml\">One</a></li></ol></nav></body></html>";
         EpubNavigationException exception = NavigationFixtureFactory.ReadEpub3Failure(nav);
 
         Assert.Equal(EpubNavigationErrorCode.InvalidNavigationXhtml, exception.ErrorCode);

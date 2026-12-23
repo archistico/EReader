@@ -33,7 +33,7 @@ PLANNED_HARDENING
 | PDF | `UNSUPPORTED` | fuori scope |
 | MOBI/AZW3 | `UNSUPPORTED` | fuori scope |
 | FB2 | `UNSUPPORTED` | fuori scope |
-| DRM/cifratura reale delle publication resources | `UNSUPPORTED` | rilevata e fermata; nessuna circumvention |
+| DRM/cifratura reale delle publication resources | `UNSUPPORTED` | mai decrittata; i capitoli in chiaro restano leggibili |
 | Font obfuscation IDPF/Adobe riconosciuta | `SUPPORTED_WITH_LIMITATIONS` | il reader testuale non necessita de-obfuscation font |
 
 ## Contenuto e presentazione
@@ -64,6 +64,7 @@ PLANNED_HARDENING
 | Back-stack hyperlink | `SUPPORTED` | transiente, bounded |
 | Pagina/riga persistita | `UNSUPPORTED` per design | geometria effimera |
 | Navigation/TOC assente con primary spine valido | `SUPPORTED_WITH_LIMITATIONS` | M3.10 apre il libro senza TOC e diagnostica degraded |
+| Container o package difettoso, capitoli mancanti, indice malformato | `SUPPORTED_WITH_LIMITATIONS` | si mostra tutto il recuperabile con diagnostica ([ADR-0058](adr/0058-only-unreadable-publications-are-rejected.md)) |
 | Spine supplementare `linear="no"` non leggibile | `SUPPORTED_WITH_LIMITATIONS` | M3.10 può saltarlo su expected Content failure |
 | Immagine locale referenziata ma assente | `SUPPORTED_WITH_LIMITATIONS` | placeholder/alt text + diagnostica recoverable |
 

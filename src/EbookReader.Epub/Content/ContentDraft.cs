@@ -51,6 +51,9 @@ internal sealed class BlockDraft
     public string? AlternativeText { get; init; }
 
     public string? Caption { get; init; }
+
+    /// <summary>Notice shown in place of unavailable content: it does not make a section readable.</summary>
+    public bool IsPlaceholder { get; init; }
 }
 
 internal enum BlockDraftKind

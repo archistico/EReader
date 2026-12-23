@@ -22,15 +22,15 @@ Gli errori di programmazione e i guasti runtime non riconducibili al formato EPU
 
 ### Valid
 
-`Book` è non-null e pronto per il livello Application. Dalla M3.10 e M3.11 `Valid` non significa necessariamente “nessuna diagnostica”: il Container, la protection inspection, l'OPF e almeno il reading order primario devono essere affidabili, mentre navigation e risorse non essenziali possono essere degradate in modo deterministico con warning/recoverable diagnostics.
+`Book` è non-null e pronto per il livello Application. Dalla M3.10 e M3.11 `Valid` non significa necessariamente “nessuna diagnostica”: basta che almeno un capitolo primary sia leggibile; ogni altro difetto è descritto da warning/recoverable diagnostics ([ADR-0058](adr/0058-only-unreadable-publications-are-rejected.md)).
 
 ### Invalid
 
-La pubblicazione viola un requisito necessario alla lettura affidabile, ad esempio ZIP/OCF non valido, OPF malformato, reading order primario assente/illeggibile, `encryption.xml` malformato o un failure del boundary di sicurezza che non può essere isolato. Un TOC non utilizzabile, da solo, non rende più `Invalid` un libro il cui contenuto primario è leggibile.
+Dalla pubblicazione non si può leggere nulla: non è uno ZIP leggibile, non contiene documenti XHTML/HTML oppure nessun capitolo primary è leggibile.
 
 ### Unsupported
 
-La pubblicazione è riconoscibile ma richiede una feature deliberatamente fuori scope. In M0.7 il caso principale è la cifratura di risorse EPUB. EReader non prova a decrittare, derivare chiavi, interpretare licenze o aggirare DRM.
+La pubblicazione è riconoscibile ma richiede una feature deliberatamente fuori scope. Il caso principale è la cifratura di tutti i capitoli. EReader non prova a decrittare, derivare chiavi, interpretare licenze o aggirare DRM.
 
 ## Codici diagnostici
 
@@ -83,11 +83,7 @@ http://ns.adobe.com/pdf/enc#RC            legacy Adobe/InDesign
 
 Non vengono classificati come contenuto DRM/cifrato. Il secondo è mantenuto per compatibilità con EPUB legacy, in particolare EPUB 2 prodotti da tool storici. In un reader CLI il font incorporato non è necessario per produrre il testo, quindi la pubblicazione può restare `Valid`.
 
-Il target deve comunque:
-
-- esistere nel container;
-- essere dichiarato nel manifest OPF;
-- avere un media type font riconoscibile.
+Nel percorso operativo un font offuscato non blocca mai la lettura, qualunque sia il suo media type. Solo `EpubProtectionInspector.ValidateAgainstPackage` (strict) richiede che il target esista, sia nel manifest e abbia un media type font, compresi quelli storici come `application/x-font-ttf`.
 
 EReader non implementa de-offuscamento del font in M0.7 perché non serve alla pipeline testuale.
 
@@ -95,7 +91,7 @@ EReader non implementa de-offuscamento del font in M0.7 perché non serve alla p
 
 Qualunque `EncryptedData` che non usa uno dei due algoritmi di font obfuscation riconosciuti viene classificato conservativamente come `UnsupportedEncryption`, anche quando `EncryptionMethod/@Algorithm` è assente.
 
-Il validator interrompe la pipeline **prima** di interpretare il contenuto cifrato e restituisce:
+Il validator non interpreta mai una risorsa cifrata: un capitolo diventa un avviso e un'immagine testo sostitutivo. Se non resta alcun capitolo leggibile restituisce:
 
 ```text
 Status = Unsupported
@@ -161,3 +157,26 @@ ER-EPUB-RECOVERY-NAVIGATION-003
 ```
 
 Un link rotto o un target TOC rotto non viene riclassificato come `Invalid` quando può essere isolato senza perdere il reading order.
+
+
+## Codici di recovery dei difetti locali
+
+```text
+ER-EPUB-RECOVERY-CONTENT-002
+ER-EPUB-RECOVERY-RESOURCE-003
+```
+
+Riguardano id duplicati e immagini non utilizzabili. Il reader pubblico strict (`EpubBookReader.Read`) continua invece a rifiutarli.
+
+
+## Codici della lettura tollerante
+
+```text
+ER-EPUB-SECURITY-ENTRY-001          Warning  entry ZIP esclusa e mai aperta
+ER-EPUB-RECOVERY-STRUCTURE-001      Warning  difetti formali ignorati
+ER-EPUB-RECOVERY-STRUCTURE-002      Error    package ricostruito, ordine stimato
+ER-EPUB-RECOVERY-CONTENT-003        Error    capitoli sostituiti da un avviso
+ER-EPUB-RECOVERY-CONTENT-004        Error    capitolo recuperato in parte
+ER-EPUB-RECOVERY-NAVIGATION-004     Warning  indice difettoso recuperato
+ER-EPUB-PROTECTION-INFO-003         Warning  risorse cifrate non lette
+```

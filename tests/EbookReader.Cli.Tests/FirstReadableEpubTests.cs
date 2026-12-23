@@ -7,11 +7,11 @@ namespace EbookReader.Cli.Tests;
 public sealed class FirstReadableEpubTests
 {
     [Theory]
-    [InlineData("<p><a href='#end'>Go to end</a></p><span id='end'></span>", 0)]
-    [InlineData("<p><a href='#end'>Go to end</a></p><a id='end'></a>", 0)]
-    [InlineData("<ol start='2147483647'><li>One</li><li>Two</li></ol>", 3)]
-    [InlineData("<ol><li value='2147483647'>One</li><li>Two</li></ol>", 3)]
-    public void AnchorAndListBoundaryCasesHaveExpectedCliOutcomes(string body, int expectedExitCode)
+    [InlineData("<p><a href='#end'>Go to end</a></p><span id='end'></span>", 0, "")]
+    [InlineData("<p><a href='#end'>Go to end</a></p><a id='end'></a>", 0, "")]
+    [InlineData("<ol start='2147483647'><li>One</li><li>Two</li></ol>", 0, "[READABLE_DEGRADED]")]
+    [InlineData("<ol><li value='2147483647'>One</li><li>Two</li></ol>", 0, "[READABLE_DEGRADED]")]
+    public void AnchorAndListBoundaryCasesHaveExpectedCliOutcomes(string body, int expectedExitCode, string expectedOutcome)
     {
         string path = CreateReadableEpub(chapterContent:
             $"<html xmlns='http://www.w3.org/1999/xhtml'><head><title>Chapter</title></head><body><h1 id='start'>Start</h1>{body}</body></html>");
@@ -24,16 +24,17 @@ public sealed class FirstReadableEpubTests
 
             Assert.Equal(expectedExitCode, exitCode);
             Assert.DoesNotContain("[INTERNAL_FAILURE]", error.ToString(), StringComparison.Ordinal);
-            if (expectedExitCode == 0)
+            if (expectedOutcome.Length == 0)
             {
                 Assert.Contains("Go to end", output.ToString(), StringComparison.Ordinal);
                 Assert.Equal(string.Empty, error.ToString());
             }
             else
             {
-                Assert.Equal(string.Empty, output.ToString());
-                Assert.Contains("[DOCUMENT_UNREADABLE]", error.ToString(), StringComparison.Ordinal);
-                Assert.Contains("ER-EPUB-CONTENT-", error.ToString(), StringComparison.Ordinal);
+                Assert.Contains("One", output.ToString(), StringComparison.Ordinal);
+                Assert.Contains("Two", output.ToString(), StringComparison.Ordinal);
+                Assert.Contains(expectedOutcome, error.ToString(), StringComparison.Ordinal);
+                Assert.Contains("ER-EPUB-RECOVERY-CONTENT-004", error.ToString(), StringComparison.Ordinal);
             }
         }
         finally

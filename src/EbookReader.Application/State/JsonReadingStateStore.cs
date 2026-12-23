@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using EbookReader.Application.Annotations;
@@ -71,7 +72,12 @@ public sealed class JsonReadingStateStore
         }
     }
 
-    public void Save(ReadingStateSnapshot state)
+    /// <summary>
+    /// Atomically replaces the state file. An existing file that cannot be interpreted (corrupted, oversized or
+    /// written by a newer version) is first renamed aside, so annotations of other books are never destroyed.
+    /// </summary>
+    /// <returns>The path of the preserved file, or <see langword="null"/> when none was needed.</returns>
+    public string? Save(ReadingStateSnapshot state)
     {
         ArgumentNullException.ThrowIfNull(state);
 
@@ -107,11 +113,30 @@ public sealed class JsonReadingStateStore
                     $"Lo stato serializzato supera il limite di {MaximumStateBytes} byte.");
             }
 
+            string? preservedPath = PreserveUnreadableFile();
             File.Move(temporaryPath, FilePath, overwrite: true);
+            return preservedPath;
         }
         finally
         {
             DeleteTemporaryFileIfPresent(temporaryPath);
+        }
+    }
+
+    private string? PreserveUnreadableFile()
+    {
+        try
+        {
+            _ = Load();
+            return null;
+        }
+        catch (InvalidDataException)
+        {
+            string preservedPath = string.Create(
+                CultureInfo.InvariantCulture,
+                $"{FilePath}.invalid-{DateTime.UtcNow:yyyyMMddTHHmmssfff}");
+            File.Move(FilePath, preservedPath, overwrite: false);
+            return preservedPath;
         }
     }
 

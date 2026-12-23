@@ -1199,6 +1199,8 @@ public sealed class ArchitectureContractTests
             root, "src", "EbookReader.Epub", "Content", "EpubBookRecoveryResult.cs"));
         string validator = File.ReadAllText(Path.Combine(
             root, "src", "EbookReader.Epub", "Validation", "EpubPublicationValidator.cs"));
+        string navigationRecovery = File.ReadAllText(Path.Combine(
+            root, "src", "EbookReader.Epub", "Navigation", "EpubNavigationRecovery.cs"));
         string domainAndApplication = string.Join(
             Environment.NewLine,
             Directory.EnumerateFiles(Path.Combine(root, "src", "EbookReader.Domain"), "*.cs", SearchOption.AllDirectories)
@@ -1208,7 +1210,8 @@ public sealed class ArchitectureContractTests
         Assert.Contains("internal static EpubPackageDocument ReadForRecovery", packageReader, StringComparison.Ordinal);
         Assert.Contains("internal sealed class EpubBookRecoveryResult", recoveryResult, StringComparison.Ordinal);
         Assert.Contains("EpubBookReader.ReadRecovering", validator, StringComparison.Ordinal);
-        Assert.Contains("NavigationUnavailable", validator, StringComparison.Ordinal);
+        Assert.Contains("EpubNavigationRecovery.Read", validator, StringComparison.Ordinal);
+        Assert.Contains("NavigationUnavailable", navigationRecovery, StringComparison.Ordinal);
         Assert.Contains("MissingReferencedImage", validator, StringComparison.Ordinal);
         Assert.DoesNotContain("catch (Exception", validator, StringComparison.Ordinal);
         Assert.DoesNotContain("EpubBookRecoveryResult", domainAndApplication, StringComparison.Ordinal);

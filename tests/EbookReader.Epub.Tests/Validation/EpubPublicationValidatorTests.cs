@@ -78,15 +78,16 @@ public sealed class EpubPublicationValidatorTests
     }
 
     [Fact]
-    public void MalformedProtectionMetadataIsInvalidRatherThanUnsupported()
+    public void MalformedProtectionMetadataIsIgnoredWithWarning()
     {
         using MemoryStream stream = ValidationFixtureFactory.Create(encryptionXml: "<encryption>");
 
         EpubValidationResult result = EpubPublicationValidator.Validate(stream, leaveOpen: true);
 
-        Assert.Equal(EpubValidationStatus.Invalid, result.Status);
-        Assert.Null(result.Book);
-        Assert.StartsWith("ER-EPUB-PROTECTION-", Assert.Single(result.Diagnostics).Code, StringComparison.Ordinal);
+        Assert.Equal(EpubValidationStatus.Valid, result.Status);
+        EpubDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal(EpubDiagnosticCodes.FormalDefectsIgnored, diagnostic.Code);
+        Assert.Equal(EpubDiagnosticSeverity.Warning, diagnostic.Severity);
     }
 
     [Fact]
@@ -103,9 +104,27 @@ public sealed class EpubPublicationValidatorTests
     }
 
     [Fact]
-    public void InvalidPackageBecomesStablePackageDiagnostic()
+    public void InvalidPackageIsRebuiltFromArchiveChapters()
     {
         using MemoryStream stream = ValidationFixtureFactory.Create(packageContent: "<package />");
+
+        EpubValidationResult result = EpubPublicationValidator.Validate(stream, leaveOpen: true);
+
+        Assert.Equal(EpubValidationStatus.Valid, result.Status);
+        Assert.Equal("One", Assert.Single(result.Book!.ReadingOrder).Title);
+        Assert.Single(result.Book.TableOfContents.Items);
+        EpubDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+        Assert.Equal(EpubDiagnosticCodes.PackageReconstructed, diagnostic.Code);
+        Assert.Equal(EpubDiagnosticSeverity.Error, diagnostic.Severity);
+    }
+
+    [Fact]
+    public void InvalidPackageWithoutAnyChapterBecomesStablePackageDiagnostic()
+    {
+        using MemoryStream stream = ValidationFixtureFactory.Create(
+            packageContent: "<package />",
+            includeNavigationFile: false,
+            includeChapterFile: false);
 
         EpubValidationResult result = EpubPublicationValidator.Validate(stream, leaveOpen: true);
 
@@ -451,7 +470,7 @@ public sealed class EpubPublicationValidatorTests
     [Fact]
     public void UnsupportedSpineContentBecomesStableContentDiagnostic()
     {
-        using MemoryStream stream = ValidationFixtureFactory.Create(chapterMediaType: "application/pdf");
+        using MemoryStream stream = ValidationFixtureFactory.Create(chapterMediaType: "application/pdf", chapterContent: "%PDF-1.7\u0000\u0001\u0002\u0003");
 
         EpubValidationResult result = EpubPublicationValidator.Validate(stream, leaveOpen: true);
 
@@ -463,7 +482,7 @@ public sealed class EpubPublicationValidatorTests
 
 
     [Fact]
-    public void UnsupportedZipMethodDiscoveredDuringEntryReadBecomesContainerDiagnostic()
+    public void UnreadablePackageEntryIsRebuiltFromArchiveChapters()
     {
         using MemoryStream stream = ValidationFixtureFactory.Create();
         byte[] bytes = stream.ToArray();
@@ -472,14 +491,12 @@ public sealed class EpubPublicationValidatorTests
 
         EpubValidationResult result = EpubPublicationValidator.Validate(corrupted, leaveOpen: true);
 
-        Assert.Equal(EpubValidationStatus.Invalid, result.Status);
-        EpubDiagnostic diagnostic = Assert.Single(result.Diagnostics);
-        Assert.Equal(EpubDiagnosticCategory.Container, diagnostic.Category);
-        Assert.StartsWith("ER-EPUB-CONTAINER-", diagnostic.Code, StringComparison.Ordinal);
+        Assert.Equal(EpubValidationStatus.Valid, result.Status);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == EpubDiagnosticCodes.PackageReconstructed);
     }
 
     [Fact]
-    public void UnsafeNavigationEntryFailureRemainsFatalContainerError()
+    public void UnreadableNavigationEntryDegradesToReadableBookWithoutToc()
     {
         using MemoryStream stream = ValidationFixtureFactory.Create();
         byte[] bytes = stream.ToArray();
@@ -488,10 +505,9 @@ public sealed class EpubPublicationValidatorTests
 
         EpubValidationResult result = EpubPublicationValidator.Validate(corrupted, leaveOpen: true);
 
-        Assert.Equal(EpubValidationStatus.Invalid, result.Status);
-        EpubDiagnostic diagnostic = Assert.Single(result.Diagnostics);
-        Assert.Equal(EpubDiagnosticCategory.Container, diagnostic.Category);
-        Assert.StartsWith("ER-EPUB-CONTAINER-", diagnostic.Code, StringComparison.Ordinal);
+        Assert.Equal(EpubValidationStatus.Valid, result.Status);
+        Assert.Empty(result.Book!.TableOfContents.Items);
+        Assert.Equal(EpubDiagnosticCodes.NavigationUnavailable, Assert.Single(result.Diagnostics).Code);
     }
 
     [Fact]

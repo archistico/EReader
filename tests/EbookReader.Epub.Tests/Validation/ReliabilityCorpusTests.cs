@@ -10,20 +10,20 @@ public sealed class ReliabilityCorpusTests
     [InlineData("missing-image.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.MissingReferencedImage)]
     [InlineData("broken-internal-link.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.BrokenInternalHyperlink)]
     [InlineData("unsafe-external-link.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.UnsafeExternalHyperlinkSuppressed)]
-    [InlineData("missing-container.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-011")]
-    [InlineData("malformed-container.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-013")]
-    [InlineData("missing-opf.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-019")]
-    [InlineData("malformed-opf.epub", EpubValidationStatus.Invalid, "ER-EPUB-PACKAGE-002")]
+    [InlineData("missing-container.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.FormalDefectsIgnored)]
+    [InlineData("malformed-container.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.FormalDefectsIgnored)]
+    [InlineData("missing-opf.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.PackageReconstructed)]
+    [InlineData("malformed-opf.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.PackageReconstructed)]
     [InlineData("missing-primary-chapter.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTENT-003")]
-    [InlineData("malformed-primary-xhtml.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTENT-004")]
-    [InlineData("invalid-utf8-primary.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTENT-004")]
+    [InlineData("malformed-primary-xhtml.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ContentPartiallyRecovered)]
+    [InlineData("invalid-utf8-primary.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ContentPartiallyRecovered)]
     [InlineData("unsupported-encryption.epub", EpubValidationStatus.Unsupported, EpubDiagnosticCodes.UnsupportedEncryption)]
-    [InlineData("duplicate-entry.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-010")]
-    [InlineData("path-traversal-entry.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-009")]
-    [InlineData("drive-prefixed-entry.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-009")]
-    [InlineData("symlink-entry.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-024")]
-    [InlineData("compression-ratio-bomb.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-023")]
-    [InlineData("oversized-entry-metadata.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-021")]
+    [InlineData("duplicate-entry.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ArchiveEntryIgnored)]
+    [InlineData("path-traversal-entry.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ArchiveEntryIgnored)]
+    [InlineData("drive-prefixed-entry.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ArchiveEntryIgnored)]
+    [InlineData("symlink-entry.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ArchiveEntryIgnored)]
+    [InlineData("compression-ratio-bomb.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ArchiveEntryIgnored)]
+    [InlineData("oversized-entry-metadata.epub", EpubValidationStatus.Valid, EpubDiagnosticCodes.ArchiveEntryIgnored)]
     [InlineData("truncated-zip.epub", EpubValidationStatus.Invalid, "ER-EPUB-CONTAINER-001")]
     public void CorpusFixtureHasExpectedDeterministicOutcome(
         string fileName,
@@ -71,7 +71,8 @@ public sealed class ReliabilityCorpusTests
         EpubValidationResult result = EpubPublicationValidator.Validate(path);
         byte[] after = File.ReadAllBytes(path);
 
-        Assert.Equal(EpubValidationStatus.Invalid, result.Status);
+        Assert.Equal(EpubValidationStatus.Valid, result.Status);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == EpubDiagnosticCodes.ArchiveEntryIgnored);
         Assert.Equal(before, after);
     }
 

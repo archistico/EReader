@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
@@ -10,6 +11,7 @@ using EbookReader.Domain.Resources;
 using EbookReader.Epub.Container;
 using EbookReader.Epub.Navigation;
 using EbookReader.Epub.Package;
+using EbookReader.Epub.Validation;
 
 namespace EbookReader.Epub.Content;
 
@@ -20,6 +22,8 @@ namespace EbookReader.Epub.Content;
 public static class EpubBookReader
 {
     private const string XhtmlMediaType = "application/xhtml+xml";
+
+    private static readonly HashSet<string> NoProtectedPaths = new(StringComparer.Ordinal);
 
     private static readonly char[] SemanticTypeSeparators = [' ', '\t', '\r', '\n', '\f'];
 
@@ -44,20 +48,22 @@ public static class EpubBookReader
         EpubNavigationDocument navigation)
     {
         ArgumentNullException.ThrowIfNull(navigation);
-        return ReadCore(container, package, navigation, recoverSupplementaryContent: false).Book;
+        return ReadCore(container, package, navigation, recoversContent: false, NoProtectedPaths).Book;
     }
 
     internal static EpubBookRecoveryResult ReadRecovering(
         EpubContainer container,
         EpubPackageDocument package,
-        EpubNavigationDocument? navigation) =>
-        ReadCore(container, package, navigation, recoverSupplementaryContent: true);
+        EpubNavigationDocument? navigation,
+        IReadOnlySet<string> protectedPaths) =>
+        ReadCore(container, package, navigation, recoversContent: true, protectedPaths);
 
     private static EpubBookRecoveryResult ReadCore(
         EpubContainer container,
         EpubPackageDocument package,
         EpubNavigationDocument? navigation,
-        bool recoverSupplementaryContent)
+        bool recoversContent,
+        IReadOnlySet<string> protectedPaths)
     {
         ArgumentNullException.ThrowIfNull(container);
         ArgumentNullException.ThrowIfNull(package);
@@ -71,15 +77,19 @@ public static class EpubBookReader
         Dictionary<string, SectionId> firstSectionByPath = new(StringComparer.Ordinal);
         List<SectionDraft> sectionDrafts = new(package.Spine.Count);
         List<EpubContentRecoveryIssue> recoveryIssues = [];
+        List<string> unavailableContent = [];
+        ExceptionDispatchInfo? firstPrimaryFailure = null;
 
         for (int index = 0; index < package.Spine.Count; index++)
         {
             EpubSpineItem spineItem = package.Spine[index];
-            Dictionary<string, ReadingLocation> sectionAnchors = new(StringComparer.Ordinal);
+            SectionParseContext context = new(recoversContent, protectedPaths);
+
+            SectionId sectionId = new($"spine-{index + 1:D6}-{spineItem.IdRef}");
 
             try
             {
-                EpubManifestItem contentItem = ResolveXhtmlSpineItem(spineItem, manifestById);
+                EpubManifestItem contentItem = ResolveSpineItem(spineItem, manifestById, recoversContent);
                 OcfPath sourcePath = contentItem.LocalPath
                     ?? throw Error(
                         EpubContentErrorCode.MissingSpineContent,
@@ -92,54 +102,79 @@ public static class EpubBookReader
                         $"Il Content Document '{sourcePath.Value}' non esiste nel contenitore EPUB.");
                 }
 
-                SectionId sectionId = new($"spine-{index + 1:D6}-{spineItem.IdRef}");
-                SectionDraft section = ParseSection(
-                    container,
-                    sourcePath,
-                    sectionId,
-                    spineItem.IsLinear,
-                    manifestByPath,
-                    sectionAnchors);
+                if (context.IsProtected(sourcePath.Value))
+                {
+                    throw Error(
+                        EpubContentErrorCode.InvalidContent,
+                        $"Il Content Document '{sourcePath.Value}' è cifrato e non viene decrittato.");
+                }
 
-                if (sectionAnchors.Keys.Any(anchors.ContainsKey))
+                SectionDraft section = IsImage(contentItem)
+                    ? CreateImageSection(contentItem, sourcePath, sectionId, spineItem.IsLinear)
+                    : ParseSection(
+                        container,
+                        sourcePath,
+                        sectionId,
+                        spineItem.IsLinear,
+                        manifestByPath,
+                        context);
+
+                if (!recoversContent && context.Anchors.Keys.Any(anchors.ContainsKey))
                 {
                     throw Error(
                         EpubContentErrorCode.DuplicateAnchor,
                         $"Anchor duplicato rilevato durante la composizione del Content Document '{sourcePath.Value}'.");
                 }
 
-                foreach ((string key, ReadingLocation value) in sectionAnchors)
+                foreach ((string key, ReadingLocation value) in context.Anchors)
                 {
-                    anchors.Add(key, value);
+                    anchors.TryAdd(key, value);
                 }
 
+                recoveryIssues.AddRange(context.CreateIssues(sourcePath.Value));
                 sectionDrafts.Add(section);
                 firstSectionByPath.TryAdd(sourcePath.Value, sectionId);
             }
-            catch (EpubContentException exception) when (recoverSupplementaryContent && !spineItem.IsLinear)
+            catch (EpubContentException exception) when (recoversContent)
             {
-                recoveryIssues.Add(new EpubContentRecoveryIssue(
-                    EpubContentRecoveryKind.SupplementarySpineItemSkipped,
-                    $"Spine supplementare '{spineItem.IdRef}' ignorato: {exception.Message}"));
+                HandleUnavailableContent(exception, spineItem, sectionId);
             }
+            catch (EpubContainerException exception) when (recoversContent)
+            {
+                HandleUnavailableContent(exception, spineItem, sectionId);
+            }
+        }
+
+        if (firstPrimaryFailure is not null &&
+            !sectionDrafts.Exists(section => section.Blocks.Exists(block => !block.IsPlaceholder)))
+        {
+            firstPrimaryFailure.Throw();
+        }
+
+        if (unavailableContent.Count > 0)
+        {
+            recoveryIssues.Insert(0, new EpubContentRecoveryIssue(
+                EpubContentRecoveryKind.PrimaryContentUnavailable,
+                $"{unavailableContent.Count} capitoli su {package.Spine.Count} non leggibili, sostituiti da un avviso: " +
+                $"{string.Join(" ", unavailableContent.Take(3))}{(unavailableContent.Count > 3 ? " …" : string.Empty)}"));
         }
 
         List<ReadingSection> readingOrder = ResolveSections(
             sectionDrafts,
             firstSectionByPath,
             anchors,
-            recoverSupplementaryContent,
+            recoversContent,
             recoveryIssues);
         TableOfContents tableOfContents = TableOfContents.Empty;
         if (navigation is not null)
         {
             try
             {
-                tableOfContents = recoverSupplementaryContent
+                tableOfContents = recoversContent
                     ? BuildTableOfContentsRecovering(navigation.TableOfContents.Items, firstSectionByPath, anchors, recoveryIssues)
                     : BuildTableOfContents(navigation.TableOfContents.Items, firstSectionByPath, anchors);
             }
-            catch (EpubContentException exception) when (recoverSupplementaryContent)
+            catch (EpubContentException exception) when (recoversContent)
             {
                 recoveryIssues.Add(new EpubContentRecoveryIssue(
                     EpubContentRecoveryKind.TableOfContentsDropped,
@@ -158,6 +193,29 @@ public static class EpubBookReader
             resources);
 
         return new EpubBookRecoveryResult(book, recoveryIssues.ToArray());
+
+        void HandleUnavailableContent(Exception exception, EpubSpineItem spineItem, SectionId sectionId)
+        {
+            string reason = DiagnosticText.Bound(exception.Message, 300);
+            if (!spineItem.IsLinear)
+            {
+                recoveryIssues.Add(new EpubContentRecoveryIssue(
+                    EpubContentRecoveryKind.SupplementarySpineItemSkipped,
+                    $"Spine supplementare '{spineItem.IdRef}' ignorato: {reason}"));
+                return;
+            }
+
+            firstPrimaryFailure ??= ExceptionDispatchInfo.Capture(exception);
+            unavailableContent.Add(reason);
+            OcfPath? sourcePath = manifestById[spineItem.IdRef].LocalPath;
+            SectionDraft section = new(sectionId, sourcePath ?? package.Path, isLinear: true);
+            AddPlaceholder(section, "[Capitolo non disponibile]");
+            sectionDrafts.Add(section);
+            if (sourcePath is not null)
+            {
+                firstSectionByPath.TryAdd(sourcePath.Value, sectionId);
+            }
+        }
     }
 
     private static SectionDraft ParseSection(
@@ -166,16 +224,12 @@ public static class EpubBookReader
         SectionId sectionId,
         bool isLinear,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
-        string source;
-        using (Stream stream = container.OpenEntry(sourcePath))
-        {
-            source = ReadBoundedText(stream, sourcePath);
-        }
+        string source = ReadSource(container, sourcePath, context);
 
         HtmlParser parser = new();
-        IDocument document = parser.ParseDocument(source);
+        IDocument document = parser.ParseDocument(XhtmlSelfClosingTagExpander.Expand(source));
 
         IElement? body = document.QuerySelector("body");
         if (body is null)
@@ -183,14 +237,100 @@ public static class EpubBookReader
             throw Error(EpubContentErrorCode.MissingBody, $"Il Content Document '{sourcePath.Value}' non contiene body.");
         }
 
-        ValidateNodeBudget(body, sourcePath);
-
         SectionDraft section = new(sectionId, sourcePath, isLinear);
-        RegisterElementAnchor(body, sectionId, null, 0, sourcePath, anchors);
-        ParseFlowNodes(body.ChildNodes, section, manifestByPath, anchors, depth: 1, listDepth: 0);
+        try
+        {
+            ValidateNodeBudget(body, sourcePath);
+            RegisterElementAnchor(body, sectionId, null, 0, sourcePath, context);
+            ParseFlowNodes(body.ChildNodes, section, manifestByPath, context, depth: 1, listDepth: 0);
+        }
+        catch (EpubContentException exception) when (context.RecoversContent)
+        {
+            context.Restart();
+            context.ReportPartialRecovery($"mostrato come testo semplice. {exception.Message.TrimEnd('.')}");
+            section = new SectionDraft(sectionId, sourcePath, isLinear);
+            AddPlainText(section, body);
+        }
 
         string? documentTitle = NormalizeOptionalText(document.QuerySelector("title")?.TextContent);
         section.Title ??= documentTitle;
+        return section;
+    }
+
+    private static string ReadSource(EpubContainer container, OcfPath sourcePath, SectionParseContext context)
+    {
+        try
+        {
+            using Stream stream = container.OpenEntry(sourcePath);
+            return ReadBoundedText(stream, sourcePath);
+        }
+        catch (EpubContentException) when (context.RecoversContent)
+        {
+            return ReadTolerantSource(container, sourcePath, context);
+        }
+        catch (EpubContainerException) when (context.RecoversContent)
+        {
+            return ReadTolerantSource(container, sourcePath, context);
+        }
+    }
+
+    private static string ReadTolerantSource(EpubContainer container, OcfPath sourcePath, SectionParseContext context)
+    {
+        using Stream stream = container.OpenEntry(sourcePath);
+        TolerantText recovered = TolerantText.Read(stream, EpubContentLimits.MaxContentDocumentBytes);
+        if (recovered.IsBinary)
+        {
+            throw Error(
+                EpubContentErrorCode.InvalidXhtml,
+                $"Il Content Document '{sourcePath.Value}' non contiene testo leggibile.");
+        }
+
+        if (recovered.Problem is not null)
+        {
+            context.ReportPartialRecovery(recovered.Problem);
+        }
+
+        return recovered.Text;
+    }
+
+    private static void AddPlainText(SectionDraft section, IElement body)
+    {
+        // One block stays free for the truncation notice.
+        List<string> paragraphs = PlainTextFallback.Extract(
+            body,
+            EpubContentLimits.MaxBlocksPerDocument - 1,
+            out bool isTruncated);
+        foreach (string paragraph in paragraphs)
+        {
+            BlockDraft block = new(NextBlockId(section), BlockDraftKind.Paragraph);
+            block.Inlines.Add(new TextDraft(paragraph));
+            AddBlock(section, block);
+        }
+
+        if (isTruncated)
+        {
+            AddPlaceholder(section, "[Il capitolo continua, ma supera i limiti di EReader]");
+        }
+    }
+
+    private static void AddPlaceholder(SectionDraft section, string text)
+    {
+        BlockDraft block = new(NextBlockId(section), BlockDraftKind.Paragraph) { IsPlaceholder = true };
+        block.Inlines.Add(new TextDraft(text));
+        AddBlock(section, block);
+    }
+
+    private static bool IsImage(EpubManifestItem item) =>
+        item.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+
+    private static SectionDraft CreateImageSection(
+        EpubManifestItem item,
+        OcfPath sourcePath,
+        SectionId sectionId,
+        bool isLinear)
+    {
+        SectionDraft section = new(sectionId, sourcePath, isLinear);
+        AddBlock(section, new BlockDraft(NextBlockId(section), BlockDraftKind.Image) { ImageManifestId = item.Id });
         return section;
     }
 
@@ -198,7 +338,7 @@ public static class EpubBookReader
         INodeList nodes,
         SectionDraft section,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors,
+        SectionParseContext context,
         int depth,
         int listDepth)
     {
@@ -209,8 +349,8 @@ public static class EpubBookReader
         {
             if (node is IElement element && IsBlockElement(element))
             {
-                FlushInlineBatch(inlineBatch, section, anchors);
-                ParseBlockElement(element, section, manifestByPath, anchors, depth, listDepth);
+                FlushInlineBatch(inlineBatch, section, context);
+                ParseBlockElement(element, section, manifestByPath, context, depth, listDepth);
             }
             else
             {
@@ -218,13 +358,13 @@ public static class EpubBookReader
             }
         }
 
-        FlushInlineBatch(inlineBatch, section, anchors);
+        FlushInlineBatch(inlineBatch, section, context);
     }
 
     private static void FlushInlineBatch(
         List<INode> inlineBatch,
         SectionDraft section,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
         if (inlineBatch.Count == 0)
         {
@@ -232,11 +372,11 @@ public static class EpubBookReader
         }
 
         BlockId blockId = NextBlockId(section);
-        InlineParseState state = new(section.Id, blockId, section.SourcePath, anchors);
-        int previousAnchorCount = anchors.Count;
+        InlineParseState state = new(section.Id, blockId, section.SourcePath, context);
+        int previousAnchorCount = context.Anchors.Count;
         List<InlineDraft> inlines = ParseInlineNodes(inlineBatch, state, depth: 1);
         // Anchors without text still need a real logical block, including at document end.
-        if (state.Length > 0 || anchors.Count > previousAnchorCount)
+        if (state.Length > 0 || context.Anchors.Count > previousAnchorCount)
         {
             BlockDraft block = new(blockId, BlockDraftKind.Paragraph);
             block.Inlines.AddRange(inlines);
@@ -250,7 +390,7 @@ public static class EpubBookReader
         IElement element,
         SectionDraft section,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors,
+        SectionParseContext context,
         int depth,
         int listDepth)
     {
@@ -265,8 +405,8 @@ public static class EpubBookReader
         if (name.Length == 2 && name[0] == 'h' && name[1] is >= '1' and <= '6')
         {
             BlockId id = NextBlockId(section);
-            InlineParseState state = new(section.Id, id, section.SourcePath, anchors);
-            RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, anchors);
+            InlineParseState state = new(section.Id, id, section.SourcePath, context);
+            RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, context);
             List<InlineDraft> inlines = ParseInlineNodes(element.ChildNodes, state, depth + 1);
 
             BlockDraft heading = new(id, BlockDraftKind.Heading)
@@ -285,34 +425,34 @@ public static class EpubBookReader
         switch (name)
         {
             case "p":
-                AddInlineBlock(element, section, anchors, BlockDraftKind.Paragraph, depth);
+                AddInlineBlock(element, section, context, BlockDraftKind.Paragraph, depth);
                 return;
             case "blockquote":
-                AddInlineBlock(element, section, anchors, BlockDraftKind.Quote, depth);
+                AddInlineBlock(element, section, context, BlockDraftKind.Quote, depth);
                 return;
             case "pre":
-                AddPreformattedBlock(element, section, anchors);
+                AddPreformattedBlock(element, section, context);
                 return;
             case "hr":
-                AddThematicBreak(element, section, anchors);
+                AddThematicBreak(element, section, context);
                 return;
             case "img":
-                AddImageBlock(element, section, manifestByPath, anchors, caption: null);
+                AddImageBlock(element, section, manifestByPath, context, caption: null);
                 return;
             case "figure":
-                AddFigure(element, section, manifestByPath, anchors);
+                AddFigure(element, section, manifestByPath, context);
                 return;
             case "ul":
-                AddList(element, section, manifestByPath, anchors, depth, listDepth + 1, ListKind.Unordered);
+                AddList(element, section, manifestByPath, context, depth, listDepth + 1, ListKind.Unordered);
                 return;
             case "ol":
-                AddList(element, section, manifestByPath, anchors, depth, listDepth + 1, ListKind.Ordered);
+                AddList(element, section, manifestByPath, context, depth, listDepth + 1, ListKind.Ordered);
                 return;
             case "table":
-                AddInlineBlock(element, section, anchors, BlockDraftKind.Paragraph, depth);
+                AddInlineBlock(element, section, context, BlockDraftKind.Paragraph, depth);
                 return;
             default:
-                ParseContainerElement(element, section, manifestByPath, anchors, depth, listDepth);
+                ParseContainerElement(element, section, manifestByPath, context, depth, listDepth);
                 return;
         }
     }
@@ -321,12 +461,12 @@ public static class EpubBookReader
         IElement element,
         SectionDraft section,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors,
+        SectionParseContext context,
         int depth,
         int listDepth)
     {
         int firstNewBlock = section.Blocks.Count;
-        ParseFlowNodes(element.ChildNodes, section, manifestByPath, anchors, depth + 1, listDepth);
+        ParseFlowNodes(element.ChildNodes, section, manifestByPath, context, depth + 1, listDepth);
 
         string? anchor = OptionalId(element.Id);
         if (anchor is null)
@@ -337,19 +477,19 @@ public static class EpubBookReader
         ReadingLocation location = firstNewBlock < section.Blocks.Count
             ? ReadingLocation.AtBlockStart(section.Id, section.Blocks[firstNewBlock].Id)
             : ReadingLocation.AtSectionStart(section.Id);
-        RegisterAnchor(section.SourcePath, anchor, location, anchors);
+        RegisterAnchor(section.SourcePath, anchor, location, context);
     }
 
     private static void AddInlineBlock(
         IElement element,
         SectionDraft section,
-        Dictionary<string, ReadingLocation> anchors,
+        SectionParseContext context,
         BlockDraftKind kind,
         int depth)
     {
         BlockId id = NextBlockId(section);
-        InlineParseState state = new(section.Id, id, section.SourcePath, anchors);
-        RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, anchors);
+        InlineParseState state = new(section.Id, id, section.SourcePath, context);
+        RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, context);
         List<InlineDraft> inlines = ParseInlineNodes(element.ChildNodes, state, depth + 1);
 
         BlockDraft block = new(id, kind)
@@ -363,21 +503,21 @@ public static class EpubBookReader
     private static void AddPreformattedBlock(
         IElement element,
         SectionDraft section,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
         string text = element.TextContent;
         BlockId id = NextBlockId(section);
-        RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, anchors);
+        RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, context);
         AddBlock(section, new BlockDraft(id, BlockDraftKind.Preformatted) { Text = text });
     }
 
     private static void AddThematicBreak(
         IElement element,
         SectionDraft section,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
         BlockId id = NextBlockId(section);
-        RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, anchors);
+        RegisterElementAnchor(element, section.Id, id, 0, section.SourcePath, context);
         AddBlock(section, new BlockDraft(id, BlockDraftKind.ThematicBreak));
     }
 
@@ -385,25 +525,25 @@ public static class EpubBookReader
         IElement figure,
         SectionDraft section,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
         IElement? image = figure.QuerySelector("img");
         if (image is null)
         {
-            ParseContainerElement(figure, section, manifestByPath, anchors, depth: 1, listDepth: 0);
+            ParseContainerElement(figure, section, manifestByPath, context, depth: 1, listDepth: 0);
             return;
         }
 
         string? caption = NormalizeOptionalText(figure.QuerySelector("figcaption")?.TextContent);
         int before = section.Blocks.Count;
-        AddImageBlock(image, section, manifestByPath, anchors, caption);
+        AddImageBlock(image, section, manifestByPath, context, caption);
         string? figureAnchor = OptionalId(figure.Id);
         if (figureAnchor is not null)
         {
             ReadingLocation location = before < section.Blocks.Count
                 ? ReadingLocation.AtBlockStart(section.Id, section.Blocks[before].Id)
                 : ReadingLocation.AtSectionStart(section.Id);
-            RegisterAnchor(section.SourcePath, figureAnchor, location, anchors);
+            RegisterAnchor(section.SourcePath, figureAnchor, location, context);
         }
     }
 
@@ -411,7 +551,7 @@ public static class EpubBookReader
         IElement image,
         SectionDraft section,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors,
+        SectionParseContext context,
         string? caption)
     {
         string? src = OptionalAttributeValue(image.GetAttribute("src"));
@@ -420,7 +560,43 @@ public static class EpubBookReader
             return;
         }
 
-        OcfPath path = ResolveLocalPath(section.SourcePath, src, allowFragment: false);
+        BlockId id = NextBlockId(section);
+        EpubManifestItem manifestItem;
+        try
+        {
+            manifestItem = ResolveImageItem(section.SourcePath, src, manifestByPath);
+            if (context.IsProtected(manifestItem.LocalPath!.Value))
+            {
+                throw Error(EpubContentErrorCode.InvalidContent, $"L'immagine '{src}' è cifrata.");
+            }
+        }
+        catch (EpubContentException) when (context.RecoversContent)
+        {
+            context.ReportUnavailableImage(src);
+            RegisterElementAnchor(image, section.Id, id, 0, section.SourcePath, context);
+            BlockDraft placeholder = new(id, BlockDraftKind.Paragraph) { IsPlaceholder = true };
+            placeholder.Inlines.Add(new TextDraft(FormatUnavailableImage(image, caption)));
+            AddBlock(section, placeholder);
+            return;
+        }
+
+        RegisterElementAnchor(image, section.Id, id, 0, section.SourcePath, context);
+        AddBlock(
+            section,
+            new BlockDraft(id, BlockDraftKind.Image)
+            {
+                ImageManifestId = manifestItem.Id,
+                AlternativeText = NormalizeOptionalText(image.GetAttribute("alt")),
+                Caption = caption,
+            });
+    }
+
+    private static EpubManifestItem ResolveImageItem(
+        OcfPath sourcePath,
+        string src,
+        Dictionary<string, EpubManifestItem> manifestByPath)
+    {
+        OcfPath path = ResolveLocalPath(sourcePath, src, allowFragment: false);
         if (!manifestByPath.TryGetValue(path.Value, out EpubManifestItem? manifestItem))
         {
             throw Error(
@@ -435,23 +611,24 @@ public static class EpubBookReader
                 $"La risorsa '{manifestItem.Id}' usata da img non ha un media type image/*.");
         }
 
-        BlockId id = NextBlockId(section);
-        RegisterElementAnchor(image, section.Id, id, 0, section.SourcePath, anchors);
-        AddBlock(
-            section,
-            new BlockDraft(id, BlockDraftKind.Image)
-            {
-                ImageManifestId = manifestItem.Id,
-                AlternativeText = NormalizeOptionalText(image.GetAttribute("alt")),
-                Caption = caption,
-            });
+        return manifestItem;
+    }
+
+    private static string FormatUnavailableImage(IElement image, string? caption)
+    {
+        string description = string.Join(
+            " — ",
+            new[] { NormalizeOptionalText(image.GetAttribute("alt")), caption }.Where(value => value is not null));
+        return description.Length == 0
+            ? "[Immagine non disponibile]"
+            : $"[Immagine non disponibile: {description}]";
     }
 
     private static void AddList(
         IElement list,
         SectionDraft section,
         Dictionary<string, EpubManifestItem> manifestByPath,
-        Dictionary<string, ReadingLocation> anchors,
+        SectionParseContext context,
         int depth,
         int listDepth,
         ListKind listKind)
@@ -475,8 +652,8 @@ public static class EpubBookReader
                     $"L'ordinale della lista ordinata supera il massimo supportato di {int.MaxValue}.");
             }
             BlockId id = NextBlockId(section);
-            InlineParseState state = new(section.Id, id, section.SourcePath, anchors);
-            RegisterElementAnchor(child, section.Id, id, 0, section.SourcePath, anchors);
+            InlineParseState state = new(section.Id, id, section.SourcePath, context);
+            RegisterElementAnchor(child, section.Id, id, 0, section.SourcePath, context);
 
             List<INode> inlineNodes = child.ChildNodes
                 .Where(node => node is not IElement element || element.LocalName is not ("ul" or "ol"))
@@ -497,7 +674,7 @@ public static class EpubBookReader
                     nested,
                     section,
                     manifestByPath,
-                    anchors,
+                    context,
                     depth + 1,
                     listDepth + 1,
                     nested.LocalName == "ol" ? ListKind.Ordered : ListKind.Unordered);
@@ -512,7 +689,7 @@ public static class EpubBookReader
             ReadingLocation location = firstNewBlock < section.Blocks.Count
                 ? ReadingLocation.AtBlockStart(section.Id, section.Blocks[firstNewBlock].Id)
                 : ReadingLocation.AtSectionStart(section.Id);
-            RegisterAnchor(section.SourcePath, listAnchor, location, anchors);
+            RegisterAnchor(section.SourcePath, listAnchor, location, context);
         }
     }
 
@@ -552,7 +729,7 @@ public static class EpubBookReader
         if (element.LocalName == "br")
         {
             state.PendingSpace = false;
-            RegisterElementAnchor(element, state.SectionId, state.BlockId, state.Length, state.SourcePath, state.Anchors);
+            RegisterElementAnchor(element, state.SectionId, state.BlockId, state.Length, state.SourcePath, state.Context);
             target.Add(new LineBreakDraft());
             state.Length++;
             state.HasText = true;
@@ -560,7 +737,7 @@ public static class EpubBookReader
         }
 
         FlushPendingSpace(target, state);
-        RegisterElementAnchor(element, state.SectionId, state.BlockId, state.Length, state.SourcePath, state.Anchors);
+        RegisterElementAnchor(element, state.SectionId, state.BlockId, state.Length, state.SourcePath, state.Context);
 
         if (element.LocalName == "img")
         {
@@ -1154,6 +1331,28 @@ public static class EpubBookReader
         return ResourceKind.Other;
     }
 
+    private static EpubManifestItem ResolveSpineItem(
+        EpubSpineItem spineItem,
+        Dictionary<string, EpubManifestItem> manifestById,
+        bool recoversContent)
+    {
+        try
+        {
+            return ResolveXhtmlSpineItem(spineItem, manifestById);
+        }
+        catch (EpubContentException) when (recoversContent)
+        {
+            // Wrong media types are common; an image used as a page is still worth showing.
+            EpubManifestItem item = manifestById[spineItem.IdRef];
+            if (item.LocalPath is not null && (EpubPackageRecovery.IsHtmlLike(item) || IsImage(item)))
+            {
+                return item;
+            }
+
+            throw;
+        }
+    }
+
     private static EpubManifestItem ResolveXhtmlSpineItem(
         EpubSpineItem spineItem,
         Dictionary<string, EpubManifestItem> manifestById)
@@ -1335,7 +1534,7 @@ public static class EpubBookReader
         BlockId? blockId,
         int characterOffset,
         OcfPath sourcePath,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
         string? id = OptionalId(element.Id);
         if (id is null)
@@ -1346,18 +1545,25 @@ public static class EpubBookReader
         ReadingLocation location = blockId is null
             ? ReadingLocation.AtSectionStart(sectionId)
             : new ReadingLocation(sectionId, blockId, characterOffset);
-        RegisterAnchor(sourcePath, id, location, anchors);
+        RegisterAnchor(sourcePath, id, location, context);
     }
 
     private static void RegisterAnchor(
         OcfPath sourcePath,
         string id,
         ReadingLocation location,
-        Dictionary<string, ReadingLocation> anchors)
+        SectionParseContext context)
     {
         string key = AnchorKey(sourcePath, id);
-        if (!anchors.TryAdd(key, location))
+        if (!context.TryAddAnchor(key, location))
         {
+            if (context.RecoversContent)
+            {
+                // First occurrence wins, as in browsers: a repeated id does not make the text unreadable.
+                context.ReportDuplicateAnchor(id);
+                return;
+            }
+
             throw Error(
                 EpubContentErrorCode.DuplicateAnchor,
                 $"Anchor XHTML duplicato: '{sourcePath.Value}#{id}'.");
@@ -1504,12 +1710,12 @@ public static class EpubBookReader
             SectionId sectionId,
             BlockId blockId,
             OcfPath sourcePath,
-            Dictionary<string, ReadingLocation> anchors)
+            SectionParseContext context)
         {
             SectionId = sectionId;
             BlockId = blockId;
             SourcePath = sourcePath;
-            Anchors = anchors;
+            Context = context;
         }
 
         public SectionId SectionId { get; }
@@ -1518,7 +1724,7 @@ public static class EpubBookReader
 
         public OcfPath SourcePath { get; }
 
-        public Dictionary<string, ReadingLocation> Anchors { get; }
+        public SectionParseContext Context { get; }
 
         public int Length { get; set; }
 

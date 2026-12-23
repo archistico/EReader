@@ -10,6 +10,9 @@ namespace EbookReader.Layout;
 /// </summary>
 public static class DeterministicLayoutEngine
 {
+    private const string ImageLabelPrefix = "[Immagine: ";
+    private const string ImageCaptionSeparator = " — ";
+
     private const int TabSize = 4;
 
     public static BookLayout Layout(Book book, LayoutViewport viewport)
@@ -259,9 +262,25 @@ public static class DeterministicLayoutEngine
                 VisualLineKind.Image,
                 sectionId,
                 image.Id,
-                sourceStartOffset: 0,
-                sourceEndOffset: logicalLength);
+                sourceStartOffset: ToLogicalOffset(image, segment.SourceStartOffset, logicalLength),
+                sourceEndOffset: ToLogicalOffset(image, segment.SourceEndOffset, logicalLength));
         }
+    }
+
+    /// <summary>
+    /// Maps an offset of the displayed image label to the image logical text, so that every wrapped line has its own
+    /// location and line or page movement can advance through a long description.
+    /// </summary>
+    private static int ToLogicalOffset(ImageBlock image, int displayOffset, int logicalLength)
+    {
+        int offset = Math.Max(0, displayOffset - ImageLabelPrefix.Length);
+        if (image.Caption is not null && image.AlternativeText is string alternativeText && offset > alternativeText.Length)
+        {
+            // The logical text separates description and caption with a single line feed.
+            offset = Math.Max(alternativeText.Length, offset - (ImageCaptionSeparator.Length - 1));
+        }
+
+        return Math.Min(offset, logicalLength);
     }
 
     private static List<WrappedSegment> WrapFlow(HardLine hardLine, int maximumWidth, VisualTextStyle[] styles)
@@ -531,13 +550,13 @@ public static class DeterministicLayoutEngine
     {
         string description = image.AlternativeText switch
         {
-            string alternativeText when image.Caption is string caption => $"{alternativeText} — {caption}",
+            string alternativeText when image.Caption is string caption => $"{alternativeText}{ImageCaptionSeparator}{caption}",
             string alternativeText => alternativeText,
             null when image.Caption is string caption => caption,
             _ => string.Empty,
         };
 
-        return description.Length == 0 ? "[Immagine]" : $"[Immagine: {description}]";
+        return description.Length == 0 ? "[Immagine]" : $"{ImageLabelPrefix}{description}]";
     }
 
     private static void AddSpacing(List<VisualLine> target, SectionId? sectionId, BlockId? blockId)

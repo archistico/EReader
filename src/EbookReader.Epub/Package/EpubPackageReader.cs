@@ -3,6 +3,7 @@ using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 using EbookReader.Epub.Container;
+using EbookReader.Epub.Validation;
 
 namespace EbookReader.Epub.Package;
 
@@ -22,8 +23,37 @@ public static class EpubPackageReader
     public static EpubPackageDocument Read(EpubContainer container) =>
         ReadCore(container, requireLocalManifestResources: true);
 
-    internal static EpubPackageDocument ReadForRecovery(EpubContainer container) =>
-        ReadCore(container, requireLocalManifestResources: false);
+    /// <summary>
+    /// Operational reading: a conforming package is read strictly, a defective one is repaired or, failing that,
+    /// rebuilt from the archive. It throws only when no document can be read at all.
+    /// </summary>
+    internal static EpubPackageDocument ReadForRecovery(EpubContainer container, EpubRecoveryLog log)
+    {
+        ArgumentNullException.ThrowIfNull(container);
+        ArgumentNullException.ThrowIfNull(log);
+        return EpubPackageRecovery.IncludeUndeclaredImages(container, ReadOrRebuild(container, log));
+    }
+
+    private static EpubPackageDocument ReadOrRebuild(EpubContainer container, EpubRecoveryLog log)
+    {
+        if (container.RootFileFailure is not null)
+        {
+            return EpubPackageRecovery.Rebuild(container, log, container.RootFileFailure);
+        }
+
+        try
+        {
+            return ReadCore(container, requireLocalManifestResources: false);
+        }
+        catch (EpubPackageException exception)
+        {
+            return EpubPackageRecovery.Rebuild(container, log, exception);
+        }
+        catch (EpubContainerException exception)
+        {
+            return EpubPackageRecovery.Rebuild(container, log, exception);
+        }
+    }
 
     private static EpubPackageDocument ReadCore(
         EpubContainer container,

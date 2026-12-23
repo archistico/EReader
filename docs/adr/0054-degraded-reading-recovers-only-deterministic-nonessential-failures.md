@@ -2,6 +2,7 @@
 
 - **Status:** Accepted — validated with M3.10 Hotfix 2
 - **Date:** 2026-08-08
+- **Partly superseded by:** ADR-0058
 
 ## Context
 

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-08
+- **Partly superseded by:** ADR-0058
 
 ## Context
 
